@@ -1,0 +1,9 @@
+# ESP-IDF Partition Table for ESP32-C6 (4MB Flash)
+# Name,      Type, SubType, Offset,   Size,     Flags
+otadata,    data, ota,     0x9000,   0x2000,
+phy_init,   data, phy,     0xb000,   0x1000,
+app0,       app,  ota_0,   0x10000,  0x1c0000,
+app1,       app,  ota_1,   0x1d0000, 0x1c0000,
+nvs,        data, nvs,     0x390000, 0x60000,
+zb_storage, data, fat,     0x3f0000, 0x8000,
+zb_fct,     data, fat,     0x3f8000, 0x2000,

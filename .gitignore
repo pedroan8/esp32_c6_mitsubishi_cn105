@@ -1,0 +1,28 @@
+# ESP-IDF build output and generated config
+/build/
+/managed_components/
+sdkconfig
+sdkconfig.old
+
+# Zigbee OTA images and binaries
+*.zigbee
+*.bin
+*.elf
+*.map
+
+# ESPHome
+.esphome/
+secrets.yaml
+
+# Local credentials
+.env
+.env.*
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+*.bak
+/scratch*
