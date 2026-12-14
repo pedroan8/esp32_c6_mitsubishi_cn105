@@ -8,6 +8,8 @@ Alternative firmware for the same ESP32-C6 SuperMini hardware that uses **ESPHom
 
 Same as the Zigbee firmware (see the [main README](../README.md#1-hardware)):
 
+![Wiring diagram](../docs/wiring.svg)
+
 - CN105 pin 5 (unit RX) ← `GPIO16` (ESP TX).
 - CN105 pin 4 (unit TX) → `GPIO17` (ESP RX) **through a level shifter or voltage divider** (5 V → 3.3 V).
 - CN105 pin 3 → ESP `5V`; pin 2 → `GND`; pin 1 not connected.

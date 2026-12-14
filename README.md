@@ -35,6 +35,8 @@ An alternative **ESPHome (Wi-Fi)** configuration for the same hardware lives in 
 > [!WARNING]
 > CN105 uses **5 V TTL** logic and the ESP32-C6 is **3.3 V only**. Never connect CN105 pin 4 (TX) directly to an ESP32 GPIO.
 
+![Wiring diagram: CN105 to ESP32-C6 SuperMini through a level shifter](docs/wiring.svg)
+
 ### CN105 pinout (JST PA, 5 pins)
 
 | Pin | Signal | Notes |

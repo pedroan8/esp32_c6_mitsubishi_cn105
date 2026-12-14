@@ -33,6 +33,8 @@ En [`esphome/`](esphome/README.md) hay una configuración alternativa **ESPHome 
 > [!WARNING]
 > El CN105 usa lógica **5 V TTL** y el ESP32-C6 **solo admite 3,3 V**. Nunca conectes el pin 4 (TX) del CN105 directamente a un GPIO del ESP32.
 
+![Esquema de conexiones: CN105 a ESP32-C6 SuperMini mediante conversor de nivel](docs/wiring.svg)
+
 ### Pinout del CN105 (JST PA, 5 pines)
 
 | Pin | Señal | Notas |
