@@ -10,9 +10,6 @@ Tested on a **Mitsubishi Electric PEAD-SM35JA** ducted unit with a PAR-41 wired 
 
 An alternative **ESPHome (Wi-Fi)** configuration for the same hardware lives in [`esphome/`](esphome/README.md).
 
-> [!CAUTION]
-> Opening the indoor unit and connecting to the CN105 port is done at your own risk and may void your warranty. Disconnect mains power before touching the control board.
-
 ---
 
 ## Features

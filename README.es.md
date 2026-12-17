@@ -8,9 +8,6 @@ Probado en una unidad de conductos **Mitsubishi Electric PEAD-SM35JA** con mando
 
 En [`esphome/`](esphome/README.md) hay una configuración alternativa **ESPHome (Wi-Fi)** para el mismo hardware.
 
-> [!CAUTION]
-> Abrir la unidad interior y conectarse al CN105 es bajo tu responsabilidad y puede anular la garantía. Desconecta la alimentación antes de tocar la placa de control.
-
 ---
 
 ## Funciones
