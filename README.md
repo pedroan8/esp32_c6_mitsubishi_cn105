@@ -17,8 +17,10 @@ An alternative **ESPHome (Wi-Fi)** configuration for the same hardware lives in 
 
 ## Features
 
-- Mode (`off`, `auto`, `cool`, `heat`, `dry`, `fan_only`), setpoint (16–31 °C, 0.5 °C steps) and fan speed (`auto`, `low`, `medium`, `high`).
-- Room and outdoor temperature, running state, compressor frequency, error code, filter flag and runtime hours.
+- Mode (`off`, `auto`, `cool`, `heat`, `dry`, `fan_only`), setpoint (16–31 °C, 0.5 °C steps on compatible units, whole degrees on legacy units) and fan speed (`auto`, `low`, `medium`, `high`).
+- Room and outdoor temperature, running state, compressor frequency, error code, possible filter reminder and runtime hours.
+- Full CN105 fan speeds, vane positions, external room sensor, input power and cumulative energy on supported units.
+- On-demand read and write of internal function codes using the installer handshake.
 - Two-way sync: changes made with the physical remote are detected by polling the unit and reported immediately via ZCL attribute reports.
 - CN105 link diagnostics (connected, RX packets/bytes, checksum errors…) to debug wiring.
 - Zigbee OTA firmware updates through Zigbee2MQTT.
@@ -96,15 +98,39 @@ Every push to `main` is built by GitHub Actions; the binaries and the Zigbee OTA
 | `compressor_frequency` | Compressor frequency (Hz) |
 | `operating` | Compressor running (thermo-on) |
 | `error_code` / `error_status` | Mitsubishi diagnostic code (`OK` when 0) |
-| `filter_clean` | Filter cleaning required |
+| `filter_clean` | Possible filter reminder from the `0x09` sub-mode bit 0; meaning is model-dependent, unknown until a valid response |
 | `runtime_hours` | Indoor unit cumulative runtime |
 | `cn105_*` | Link diagnostics: connected, RX count/bytes, headers, checksum errors, settings count, raw mode |
+| `cn105_sub_mode` / `cn105_auto_sub_mode` | Raw sub-mode and AUTO direction bytes from `0x09`, when supported |
+| `cn105_sub_mode_name` / `cn105_auto_sub_mode_name` | Interpretation of those bytes using the reference profile |
+| `cn105_stage` | Operating stage reported by `0x09` |
+| `cn105_fan_speed` | Full CN105 fan control: auto, quiet and speeds 1–4 |
+| `vane_vertical` / `vane_horizontal` | Vane positions, when the unit has those vanes |
+| `power` / `energy` | Reported input power (W) and cumulative energy (kWh) |
+| `remote_temperature` | External room sensor (9–40 °C); 0 restores the internal sensor |
+| `cn105_function_command` | `read` or `code=value` |
+| `cn105_functions` | Table of function codes and values read from the unit |
+| `cn105_function_status` / `cn105_installer_ack` | Operation result and last installer handshake acknowledgement |
 | `cn105_uart_pins` | `tx16_rx17` (default) or `tx17_rx16`. Applied immediately without reboot; the firmware reverts to `tx16_rx17` on every boot |
-| `trigger_ota` | Write any value to make the device check for a Zigbee OTA update right away |
+| `ota_check` / `trigger_ota` | Press `check` or write a value to request an OTA check (since 0.0.1.11) |
+| `firmware_version` | Installed firmware version |
+| `ota_last_check_age` / `ota_query_status` | Seconds since the latest OTA response and check result |
 
 The device also exposes an On/Off cluster that only drives the blue test LED, and supports **Identify** (the LED blinks fast).
 
+The firmware detects the setpoint encoding from settings responses. In AUTO, it uses the reported heating/cooling direction when recognized and estimates direction from temperatures otherwise. The `0x09` filter bit and AUTO direction interpretation [vary by model](https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/issues/768) and need to be verified against the wired controller on the PEAD-SM35JA.
+
+### External room sensor and installer functions
+
+Send updates from a Home Assistant sensor to `remote_temperature`. The bridge resends the last temperature every 20 seconds and reverts to the internal sensor after 30 minutes without an update. Write 0 to restore the internal sensor immediately.
+
+Turn the unit off before accessing internal functions, as reads `0x20` and `0x22` can stop some units. Write `read` to `cn105_function_command` to get the supported function table. To change a setting, consult the unit's installation manual for the function code (101–128) and value (1–3), then write `code=value` (for example `125=2`). The bridge attempts the `0x5B` installer handshake, reads the table, changes only the requested code, reads the resulting table back and reconnects in standard mode. Check `cn105_function_status` for the outcome. These operations need physical validation on the PEAD-SM35JA.
+
+Some models report zero power and energy during operation. The entities use the standard profile's reported watts and tenths of a kWh.
+
 ## 4. Zigbee OTA updates
+
+Starting with 0.0.1.11, the OTA client queries the coordinator about one minute after joining and every 15 minutes thereafter. The `ota_check` button requests an additional check (the SDK may take up to a minute to send it). Use `ota_query_status` and `ota_last_check_age` to see whether the coordinator responds. A Zigbee2MQTT scheduled update can start on the next query even when the server's automatic check interval is 24 hours.
 
 1. Increase `OTA_FILE_VERSION` in [`main/main.c`](main/main.c) (and `PROJECT_VER` in [`CMakeLists.txt`](CMakeLists.txt)). The device only accepts images with a higher version.
 2. Build: `idf.py build`.
@@ -144,7 +170,7 @@ The device also exposes an On/Off cluster that only drives the blue test LED, an
 
 ## 6. How it works
 
-- The CN105 UART runs at 2400 baud, 8E1. After the connect handshake, the firmware periodically polls settings (`0x42 0x02`), room temperature (`0x42 0x03`), errors (`0x42 0x04`) and operating status (`0x42 0x06`).
+- The CN105 UART runs at 2400 baud, 8E1. After the connect handshake, the firmware periodically polls settings (`0x42 0x02`), room temperature (`0x42 0x03`), errors (`0x42 0x04`), operating status (`0x42 0x06`) and sub-mode (`0x42 0x09`).
 - Changes from Zigbee (mode, setpoint, fan) are turned into a *set* packet (`0x41 0x01 0x30 0x10 …`) and sent to the unit.
 - Changes detected while polling (e.g. from the wired remote) update the ZCL attributes and are reported immediately with `esp_zb_zcl_report_attr_cmd_req`.
 
