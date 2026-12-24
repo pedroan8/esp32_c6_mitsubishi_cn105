@@ -66,14 +66,12 @@
  * OTA_FILE_VERSION para cada firmware que se distribuya por Zigbee. */
 #define OTA_MANUFACTURER_CODE  0x131B
 #define OTA_IMAGE_TYPE         0x0001
-#define OTA_FILE_VERSION       0x0001000BUL
+#define OTA_FILE_VERSION       0x0001000CUL
 #define OTA_SERVER_ADDRESS     0x0000
 #define OTA_SERVER_ENDPOINT    1
 #define OTA_QUERY_INTERVAL_MIN 15U
 #define OTA_QUERY_TIMEOUT_US   (120LL * 1000000LL)
 #define OTA_DIAGNOSTIC_INTERVAL_MS 30000U
-#define OTA_HEADER_MIN_SIZE    56U
-#define OTA_HEADER_MAX_SIZE    512U
 #define OTA_ELEMENT_HEADER_LEN 6U
 
 /* Fallback Cluster & Attribute Definitions */
@@ -351,9 +349,6 @@ static int64_t s_ota_requested_us = -1;
 static int64_t s_ota_last_reply_us = -1;
 static bool s_ota_queries_started = false;
 static bool s_ota_diagnostics_started = false;
-static uint8_t s_ota_header_prefix[8];
-static uint8_t s_ota_header_prefix_len = 0;
-static uint32_t s_ota_header_remaining = 0;
 static uint8_t s_ota_element_header[OTA_ELEMENT_HEADER_LEN];
 static uint8_t s_ota_element_header_len = 0;
 static uint32_t s_ota_image_remaining = 0;
@@ -1469,6 +1464,8 @@ static esp_err_t ota_request_query(void)
 
     /* El SDK envía la primera consulta al cabo de un minuto y las siguientes
      * con el intervalo configurado para el cliente. */
+    /* Cada petición programa su propia alarma: cancelar la anterior. */
+    (void)esp_zb_ota_upgrade_client_query_image_stop();
     esp_err_t err = esp_zb_ota_upgrade_client_query_image_req(OTA_SERVER_ADDRESS, OTA_SERVER_ENDPOINT);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "OTA: no se pudo iniciar consulta: %s", esp_err_to_name(err));
@@ -1738,8 +1735,6 @@ static void ota_reset_state(void)
     s_ota_handle = 0;
     s_ota_active = false;
     s_ota_ready_to_reboot = false;
-    s_ota_header_prefix_len = 0;
-    s_ota_header_remaining = 0;
     s_ota_element_header_len = 0;
     s_ota_image_remaining = 0;
     s_ota_image_written = 0;
@@ -1757,11 +1752,6 @@ static esp_err_t ota_start_download(const esp_zb_zcl_ota_upgrade_value_message_t
         ESP_LOGE(TAG, "OTA: no hay una partición de actualización disponible");
         return ESP_ERR_NOT_FOUND;
     }
-    if (message->ota_header.image_size == 0 || message->ota_header.image_size > s_ota_partition->size + OTA_HEADER_MAX_SIZE) {
-        ESP_LOGE(TAG, "OTA: tamaño de contenedor inválido: %lu", (unsigned long)message->ota_header.image_size);
-        return ESP_ERR_INVALID_SIZE;
-    }
-
     esp_err_t err = esp_ota_begin(s_ota_partition, OTA_SIZE_UNKNOWN, &s_ota_handle);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "OTA: no se pudo abrir la partición: %s", esp_err_to_name(err));
@@ -1770,9 +1760,9 @@ static esp_err_t ota_start_download(const esp_zb_zcl_ota_upgrade_value_message_t
     }
 
     s_ota_active = true;
-    ESP_LOGI(TAG, "OTA iniciada: fabricante=0x%04X, tipo=0x%04X, versión=0x%08lX, destino=%s",
-             message->ota_header.manufacturer_code, message->ota_header.image_type,
-             (unsigned long)message->ota_header.file_version, s_ota_partition->label);
+    /* En START el SDK aún no ha recibido la cabecera Zigbee: ota_header llega a
+     * cero. El tamaño se valida al leer el elemento de imagen. */
+    ESP_LOGI(TAG, "OTA iniciada: destino=%s", s_ota_partition->label);
     return ESP_OK;
 }
 
@@ -1784,29 +1774,8 @@ static esp_err_t ota_process_block(const uint8_t *data, uint16_t length)
 
     size_t offset = 0;
     while (offset < length) {
-        if (s_ota_header_prefix_len < sizeof(s_ota_header_prefix)) {
-            s_ota_header_prefix[s_ota_header_prefix_len++] = data[offset++];
-            if (s_ota_header_prefix_len == sizeof(s_ota_header_prefix)) {
-                uint16_t header_length = ota_read_u16_le(&s_ota_header_prefix[6]);
-                if (header_length < OTA_HEADER_MIN_SIZE || header_length > OTA_HEADER_MAX_SIZE) {
-                    ESP_LOGE(TAG, "OTA: cabecera Zigbee inválida (%u bytes)", header_length);
-                    return ESP_ERR_INVALID_RESPONSE;
-                }
-                s_ota_header_remaining = header_length - sizeof(s_ota_header_prefix);
-            }
-            continue;
-        }
-
-        if (s_ota_header_remaining) {
-            size_t consumed = s_ota_header_remaining;
-            if (consumed > length - offset) {
-                consumed = length - offset;
-            }
-            s_ota_header_remaining -= consumed;
-            offset += consumed;
-            continue;
-        }
-
+        /* El SDK consume la cabecera Zigbee y solo entrega lo que va detrás:
+         * elemento (tipo + longitud) seguido de la imagen ESP. */
         if (s_ota_element_header_len < OTA_ELEMENT_HEADER_LEN) {
             s_ota_element_header[s_ota_element_header_len++] = data[offset++];
             if (s_ota_element_header_len == OTA_ELEMENT_HEADER_LEN) {
@@ -1871,6 +1840,10 @@ static esp_err_t zb_ota_handler(esp_zb_zcl_ota_upgrade_value_message_t *message)
                 ESP_LOGI(TAG, "OTA preparada: se arrancará la nueva imagen al finalizar");
                 s_ota_active = false;
                 s_ota_ready_to_reboot = true;
+            } else {
+                /* El SDK no envía ABORT si falla APPLY; permitir otro intento. */
+                ESP_LOGE(TAG, "OTA: no se pudo aplicar la imagen: %s", esp_err_to_name(err));
+                ota_reset_state();
             }
             break;
         case ESP_ZB_ZCL_OTA_UPGRADE_STATUS_FINISH:
@@ -2480,5 +2453,6 @@ void app_main(void)
     /* Crear tareas FreeRTOS */
     xTaskCreate(button_led_task, "btn_led_task", 2048, NULL, 2, NULL);
     xTaskCreate(uart_cn105_task, "uart_cn105_task", 5120, NULL, 5, NULL);
-    xTaskCreate(zigbee_task,     "zigbee_task",     4096, NULL, 4, NULL);
+    /* La validación de la imagen OTA se ejecuta en esta tarea: dejar margen de pila. */
+    xTaskCreate(zigbee_task,     "zigbee_task",     6144, NULL, 4, NULL);
 }
