@@ -23,7 +23,6 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_ota_ops.h"
-#include "esp_app_desc.h"
 #include "nvs_flash.h"
 #include "nvs.h"
 #include "driver/gpio.h"
@@ -66,7 +65,7 @@
  * OTA_FILE_VERSION para cada firmware que se distribuya por Zigbee. */
 #define OTA_MANUFACTURER_CODE  0x131B
 #define OTA_IMAGE_TYPE         0x0001
-#define OTA_FILE_VERSION       0x0001000CUL
+#define OTA_FILE_VERSION       0x0001000EUL
 #define OTA_SERVER_ADDRESS     0x0000
 #define OTA_SERVER_ENDPOINT    1
 #define OTA_QUERY_INTERVAL_MIN 15U
@@ -118,23 +117,6 @@
 #define ATTR_THERMOSTAT_CN105_RX_BYTES_ID        0x0058
 #define ATTR_THERMOSTAT_CN105_HEADERS_ID         0x0059
 #define ATTR_THERMOSTAT_CN105_CHECKSUM_ERRORS_ID 0x005A
-#define ATTR_THERMOSTAT_CN105_SUB_MODE_ID         0x005B
-#define ATTR_THERMOSTAT_CN105_AUTO_SUB_MODE_ID    0x005C
-#define ATTR_THERMOSTAT_CN105_FAN_SPEED_ID        0x005D
-#define ATTR_THERMOSTAT_CN105_VANE_ID             0x005E
-#define ATTR_THERMOSTAT_CN105_WIDE_VANE_ID        0x005F
-#define ATTR_THERMOSTAT_CN105_POWER_ID            0x0060
-#define ATTR_THERMOSTAT_CN105_ENERGY_ID           0x0061
-#define ATTR_THERMOSTAT_CN105_STAGE_ID            0x0062
-#define ATTR_THERMOSTAT_CN105_REMOTE_TEMP_ID      0x0063
-#define ATTR_THERMOSTAT_CN105_FUNCTION_COMMAND_ID 0x0064
-#define ATTR_THERMOSTAT_CN105_FUNCTION_STATUS_ID  0x0065
-#define ATTR_THERMOSTAT_CN105_FUNCTION_TABLE_ID   0x0066
-#define ATTR_THERMOSTAT_CN105_INSTALLER_ID        0x0067
-#define ATTR_THERMOSTAT_OTA_VERSION_ID            0x0068
-#define ATTR_THERMOSTAT_OTA_LAST_CHECK_AGE_ID     0x0069
-#define ATTR_THERMOSTAT_OTA_QUERY_STATUS_ID       0x006A
-#define ATTR_THERMOSTAT_OTA_CHECK_ID              0x006B
 
 #ifndef ESP_ZB_ZCL_CLUSTER_ID_FAN_CONTROL
 #define ESP_ZB_ZCL_CLUSTER_ID_FAN_CONTROL 0x0202
@@ -170,24 +152,11 @@
 #define CN105_CMD_CONTROL_ACK        0x61
 #define CN105_CMD_STATUS_RESP        0x62
 #define CN105_CMD_CONNECT_ACK        0x7A
-#define CN105_CMD_INSTALLER_ACK      0x7B
 
 #define CN105_INFO_SETTINGS          0x02
 #define CN105_INFO_ROOM_TEMP         0x03
 #define CN105_INFO_ERROR             0x04
 #define CN105_INFO_STATUS            0x06
-#define CN105_INFO_SUB_MODE          0x09
-#define CN105_AUTO_SUB_MODE_COOL     0x01
-#define CN105_AUTO_SUB_MODE_HEAT     0x02
-#define CN105_SUB_MODE_FILTER_BIT    0x01
-#define CN105_UNKNOWN_BYTE           0xFF
-#define CN105_FUNCTION_READ_1        0x20
-#define CN105_FUNCTION_READ_2        0x22
-#define CN105_FUNCTION_WRITE_1       0x1F
-#define CN105_FUNCTION_WRITE_2       0x21
-#define CN105_FUNCTION_BYTES         30
-#define CN105_REMOTE_KEEPALIVE_MS    20000
-#define CN105_REMOTE_TIMEOUT_MS      1800000
 
 /* CN105 Modes */
 #define CN105_MODE_HEAT              0x01
@@ -226,34 +195,17 @@ typedef struct {
     uint8_t compressor_freq; // Hz (0..120)
     bool operating;          // true si compresor activo / demanda térmica
     uint16_t input_power;    // Potencia activa en W
-    uint16_t energy;         // Energía acumulada en décimas de kWh
     uint16_t error_code;     // Código error 16-bit: (err_code << 8) | err_sub
     uint8_t error_sub;       // Subcódigo de error
     uint32_t runtime_minutes;// Minutos acumulados de funcionamiento
-    uint8_t sub_mode;        // Byte de submodo de 0x09, 0xFF si no disponible
-    uint8_t auto_sub_mode;   // Dirección AUTO de 0x09, 0xFF si no disponible
-    uint8_t stage;
-    uint8_t vane;
-    uint8_t wide_vane;
-    bool wide_vane_adjust;
-    int16_t remote_temp;     // Centésimas de °C, 0 = sensor interno
+    bool filter_clean;       // Flag aviso de limpieza de filtros
 } ac_state_t;
-
-typedef enum {
-    CN105_TEMP_ENCODING_A,
-    CN105_TEMP_ENCODING_A_HALF,
-    CN105_TEMP_ENCODING_B,
-} cn105_temp_encoding_t;
 
 typedef enum {
     CMD_CHANGE_POWER = (1 << 0),
     CMD_CHANGE_MODE  = (1 << 1),
     CMD_CHANGE_TEMP  = (1 << 2),
     CMD_CHANGE_FAN   = (1 << 3),
-    CMD_CHANGE_VANE  = (1 << 4),
-    CMD_CHANGE_WIDE_VANE = (1 << 5),
-    CMD_CHANGE_REMOTE_TEMP = (1 << 6),
-    CMD_CHANGE_FUNCTION = (1 << 7),
 } ac_cmd_type_t;
 
 typedef struct {
@@ -262,22 +214,7 @@ typedef struct {
     uint8_t mode;
     float target_temp;
     uint8_t fan_speed;
-    uint8_t vane;
-    uint8_t wide_vane;
-    int16_t remote_temp;
-    uint16_t function_command; // 1 = leer, código en byte alto y valor en bajo = escribir
-    TickType_t received_tick;
 } ac_command_t;
-
-typedef enum {
-    CN105_FUNCTION_IDLE,
-    CN105_FUNCTION_BUSY,
-    CN105_FUNCTION_OK,
-    CN105_FUNCTION_POWER_ON,
-    CN105_FUNCTION_UNAVAILABLE,
-    CN105_FUNCTION_NOT_SUPPORTED,
-    CN105_FUNCTION_VERIFY_FAILED,
-} cn105_function_status_t;
 
 /* ========================================================================= */
 /*                          VARIABLES GLOBALES                               */
@@ -293,17 +230,11 @@ static ac_state_t s_ac_state = {
     .connected = false,
     .compressor_freq = 0,
     .operating = false,
-    .input_power = UINT16_MAX,
-    .energy = UINT16_MAX,
+    .input_power = 0,
     .error_code = 0,
     .error_sub = 0,
     .runtime_minutes = 0,
-    .sub_mode = CN105_UNKNOWN_BYTE,
-    .auto_sub_mode = CN105_UNKNOWN_BYTE,
-    .stage = CN105_UNKNOWN_BYTE,
-    .vane = CN105_UNKNOWN_BYTE,
-    .wide_vane = CN105_UNKNOWN_BYTE,
-    .remote_temp = INT16_MIN,
+    .filter_clean = false,
 };
 
 static SemaphoreHandle_t s_state_mutex = NULL;
@@ -317,9 +248,6 @@ static uint32_t s_cn105_headers = 0;
 static uint32_t s_cn105_checksum_errors = 0;
 static uint32_t s_cn105_settings_count = 0;
 static uint8_t s_cn105_raw_mode = 0xFF;
-/* Estas variables solo se utilizan desde la tarea UART. */
-static cn105_temp_encoding_t s_cn105_temp_encoding = CN105_TEMP_ENCODING_A;
-static bool s_cn105_settings_received = false;
 static volatile bool s_zb_commissioning = false;
 /* Conserva la indicación de unión aunque el stack emita señales posteriores. */
 static volatile bool s_zb_joined_once = false;
@@ -417,50 +345,57 @@ static esp_err_t cn105_send_set_packet(const ac_command_t *cmd)
     packet[4] = 0x10;
     packet[5] = 0x01;
 
-    /* Los campos sin flag de cambio quedan a cero. */
+    uint8_t flags = 0;
+
+    /* Obtener estado actual base */
+    xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+    bool pwr = s_ac_state.power;
+    uint8_t md = s_ac_state.mode;
+    float temp = s_ac_state.target_temp;
+    uint8_t fan = s_ac_state.fan_speed;
+    xSemaphoreGive(s_state_mutex);
+
+    /* Aplicar modificaciones solicitadas */
     if (cmd->change_mask & CMD_CHANGE_POWER) {
-        packet[6] |= CN105_FLAG_POWER;
-        packet[8] = cmd->power ? 0x01 : 0x00;
+        flags |= CN105_FLAG_POWER;
+        pwr = cmd->power;
     }
     if (cmd->change_mask & CMD_CHANGE_MODE) {
-        packet[6] |= CN105_FLAG_MODE;
-        packet[9] = cmd->mode;
+        flags |= CN105_FLAG_MODE;
+        md = cmd->mode;
     }
     if (cmd->change_mask & CMD_CHANGE_TEMP) {
-        if (!isfinite(cmd->target_temp)) {
-            return ESP_ERR_INVALID_ARG;
-        }
-        float temp = fminf(31.0f, fmaxf(16.0f, cmd->target_temp));
-        packet[6] |= CN105_FLAG_TEMP;
-        if (s_cn105_temp_encoding == CN105_TEMP_ENCODING_B) {
-            packet[19] = (uint8_t)(roundf(temp * 2.0f) + 128.0f);
-        } else if (s_cn105_temp_encoding == CN105_TEMP_ENCODING_A_HALF) {
-            uint8_t half_steps = (uint8_t)roundf(temp * 2.0f);
-            packet[10] = (uint8_t)(31 - half_steps / 2);
-            packet[10] |= (half_steps & 1) << 4;
-        } else {
-            packet[10] = (uint8_t)(31 - roundf(temp));
-        }
+        flags |= CN105_FLAG_TEMP;
+        temp = cmd->target_temp;
     }
     if (cmd->change_mask & CMD_CHANGE_FAN) {
-        packet[6] |= CN105_FLAG_FAN;
-        packet[11] = cmd->fan_speed;
+        flags |= CN105_FLAG_FAN;
+        fan = cmd->fan_speed;
     }
-    if (cmd->change_mask & CMD_CHANGE_VANE) {
-        packet[6] |= CN105_FLAG_VANE;
-        packet[12] = cmd->vane;
-    }
-    if (cmd->change_mask & CMD_CHANGE_WIDE_VANE) {
-        packet[7] |= 0x01;
-        packet[18] = cmd->wide_vane | (s_ac_state.wide_vane_adjust ? 0x80 : 0x00);
-    }
+
+    packet[6] = flags;
+    packet[7] = 0x00; // Wide vane flag (0x00)
+    packet[8] = pwr ? 0x01 : 0x00;
+    packet[9] = md;
+
+    /* Codificación de temperatura entera estándar (16-31°C) */
+    int t_int = (int)(temp + 0.5f);
+    if (t_int < 16) t_int = 16;
+    if (t_int > 31) t_int = 31;
+    packet[10] = (uint8_t)(31 - t_int);
+
+    packet[11] = fan;
+    packet[12] = 0x00; // Vane Auto
+
+    /* Codificación extendida con resolución de 0.5°C en byte 19 */
+    packet[19] = (uint8_t)((temp * 2.0f) + 128.0f);
 
     packet[21] = cn105_calc_checksum(packet, 21);
 
     int written = uart_write_bytes(CN105_UART_PORT, (const char *)packet, CN105_PACKET_LEN);
     uart_wait_tx_done(CN105_UART_PORT, pdMS_TO_TICKS(100));
-    ESP_LOGI(TAG, "TX Set Packet: Flags=0x%02X, Pwr=%d, Mode=0x%02X, Temp A=0x%02X, Temp B=0x%02X, Fan=0x%02X",
-             packet[6], packet[8], packet[9], packet[10], packet[19], packet[11]);
+    ESP_LOGI(TAG, "TX Set Packet: Pwr=%d, Mode=0x%02X, Temp=%.1f, Fan=0x%02X (Flags=0x%02X)",
+             pwr, md, temp, fan, flags);
     return (written == CN105_PACKET_LEN) ? ESP_OK : ESP_FAIL;
 }
 
@@ -469,9 +404,6 @@ static esp_err_t cn105_send_set_packet(const ac_command_t *cmd)
  */
 static int cn105_read_packet(uint8_t *out_buf, size_t max_len, uint32_t timeout_ms)
 {
-    if (max_len < 6) {
-        return -1;
-    }
     TickType_t start_tick = xTaskGetTickCount();
     size_t rx_idx = 0;
     bool found_header = false;
@@ -540,81 +472,25 @@ static void update_cn105_diagnostics(bool report_link, bool report_mode);
 /*                  PROCESAMIENTO DE TRAMAS CN105                            */
 /* ========================================================================= */
 
-static bool temperature_changed(float previous, float current, float threshold)
+static void cn105_parse_packet(const uint8_t *packet, size_t len)
 {
-    return isnan(previous) != isnan(current) ||
-           fabsf(previous - current) >= threshold;
-}
-
-static float cn105_decode_target_temp(uint8_t legacy, uint8_t extended, float previous)
-{
-    /* 0x80 indica que la consigna no está disponible en esta respuesta. */
-    if (extended == 0x80) {
-        return previous;
-    }
-    if (extended >= 0xA0 && extended <= 0xBE) {
-        s_cn105_temp_encoding = CN105_TEMP_ENCODING_B;
-        return (extended - 128) / 2.0f;
-    }
-    if (extended == 0 && legacy <= 0x0F) {
-        return 31.0f - legacy;
-    }
-    if (extended == 0 && legacy >= 0x11 && legacy <= 0x1F) {
-        if (s_cn105_temp_encoding != CN105_TEMP_ENCODING_B) {
-            s_cn105_temp_encoding = CN105_TEMP_ENCODING_A_HALF;
-        }
-        return 31.5f - (legacy & 0x0F);
-    }
-    return previous;
-}
-
-static void cn105_invalidate_sub_mode(void)
-{
-    xSemaphoreTake(s_state_mutex, portMAX_DELAY);
-    bool changed = s_ac_state.sub_mode != CN105_UNKNOWN_BYTE ||
-                   s_ac_state.auto_sub_mode != CN105_UNKNOWN_BYTE ||
-                   s_ac_state.stage != CN105_UNKNOWN_BYTE;
-    s_ac_state.sub_mode = CN105_UNKNOWN_BYTE;
-    s_ac_state.auto_sub_mode = CN105_UNKNOWN_BYTE;
-    s_ac_state.stage = CN105_UNKNOWN_BYTE;
-    xSemaphoreGive(s_state_mutex);
-    if (changed) {
-        update_all_zcl_attributes_from_ac(true);
-    }
-}
-
-static bool cn105_parse_packet(const uint8_t *packet, size_t len, bool force_settings_report)
-{
-    /* El lector comprueba el checksum; validar aquí el perfil y la longitud. */
-    if (len < 6 || packet[0] != CN105_HEADER_BYTE || packet[2] != 0x01 ||
-        packet[3] != 0x30 || len != (size_t)packet[4] + 6) {
-        ESP_LOGW(TAG, "Cabecera CN105 inválida");
-        return false;
-    }
     uint8_t cmd = packet[1];
 
     if (cmd == CN105_CMD_CONNECT_ACK) {
-        if (packet[4] < 1) {
-            return false;
-        }
         ESP_LOGI(TAG, ">>> CN105 Handshake ACK recibido. Conexión establecida con la máquina!");
         xSemaphoreTake(s_state_mutex, portMAX_DELAY);
         s_ac_state.connected = true;
         xSemaphoreGive(s_state_mutex);
         update_cn105_diagnostics(true, false);
-        return true;
+        return;
     }
 
     if (cmd == CN105_CMD_CONTROL_ACK) {
         ESP_LOGD(TAG, ">>> CN105 Control ACK recibido (Comando aceptado)");
-        return true;
+        return;
     }
 
     if (cmd == CN105_CMD_STATUS_RESP) {
-        if (packet[4] != 0x10) {
-            ESP_LOGW(TAG, "Longitud de respuesta CN105 inválida: %u", packet[4]);
-            return false;
-        }
         uint8_t sub_type = packet[5];
 
         if (sub_type == CN105_INFO_SETTINGS) {
@@ -626,47 +502,40 @@ static bool cn105_parse_packet(const uint8_t *packet, size_t len, bool force_set
             s_cn105_raw_mode = raw_mode;
             s_cn105_settings_count++;
 
+            float new_temp = 0.0f;
+            if (packet[16] != 0x00) { // Byte extendido temperatura
+                new_temp = ((float)(packet[16] - 128)) / 2.0f;
+            } else {
+                new_temp = (float)(31 - packet[10]);
+            }
+
             uint8_t new_fan = packet[11];
-            uint8_t new_vane = packet[12];
-            uint8_t new_wide_vane = packet[15] != 0 || s_ac_state.wide_vane != CN105_UNKNOWN_BYTE ?
-                                    packet[15] & 0x0F : CN105_UNKNOWN_BYTE;
 
             xSemaphoreTake(s_state_mutex, portMAX_DELAY);
-            float new_temp = cn105_decode_target_temp(packet[10], packet[16], s_ac_state.target_temp);
-            bool link_changed = !s_ac_state.connected;
-            bool mode_changed = s_ac_state.power != new_power || s_ac_state.mode != new_mode;
-            bool changed = !s_cn105_settings_received || mode_changed ||
-                           temperature_changed(s_ac_state.target_temp, new_temp, 0.2f) ||
-                           (s_ac_state.fan_speed != new_fan) ||
-                           (s_ac_state.vane != new_vane) ||
-                           (s_ac_state.wide_vane != new_wide_vane);
+            bool changed = (s_ac_state.power != new_power) ||
+                           (s_ac_state.mode != new_mode) ||
+                           (fabsf(s_ac_state.target_temp - new_temp) >= 0.2f) ||
+                           (s_ac_state.fan_speed != new_fan);
 
-            if (mode_changed) {
-                s_ac_state.auto_sub_mode = CN105_UNKNOWN_BYTE;
-            }
             s_ac_state.power = new_power;
             s_ac_state.mode = new_mode;
             s_ac_state.target_temp = new_temp;
             s_ac_state.fan_speed = new_fan;
-            s_ac_state.vane = new_vane;
-            s_ac_state.wide_vane = new_wide_vane;
-            s_ac_state.wide_vane_adjust = (packet[15] & 0xF0) == 0x80;
             s_ac_state.connected = true;
             xSemaphoreGive(s_state_mutex);
-            s_cn105_settings_received = true;
-            update_cn105_diagnostics(link_changed, raw_mode_changed);
+            update_cn105_diagnostics(false, raw_mode_changed);
 
-            if (changed || force_settings_report) {
+            if (changed) {
                 ESP_LOGI(TAG, "Actualización desde máquina (p. ej. mando PAR-41): Pwr=%d, Modo=0x%02X, Temp=%.1f, Fan=0x%02X",
                          new_power, new_mode, new_temp, new_fan);
                 update_all_zcl_attributes_from_ac(true);
             }
         }
         else if (sub_type == CN105_INFO_ROOM_TEMP) {
-            float new_room_temp = NAN;
+            float new_room_temp = 0.0f;
             if (packet[11] != 0x00) { // Byte extendido temp ambiente
                 new_room_temp = ((float)(packet[11] - 128)) / 2.0f;
-            } else if (packet[8] <= 0x1F) {
+            } else {
                 new_room_temp = (float)(10 + packet[8]);
             }
 
@@ -676,58 +545,42 @@ static bool cn105_parse_packet(const uint8_t *packet, size_t len, bool force_set
             }
 
             uint32_t runtime_min = ((uint32_t)packet[16] << 16) | ((uint32_t)packet[17] << 8) | (uint32_t)packet[18];
+            // Aviso de filtro sucio si el ciclo supera las 2500 horas o flag activo
+            bool filter_dirty = (runtime_min > 0 && (runtime_min % 150000) > 140000);
+
             xSemaphoreTake(s_state_mutex, portMAX_DELAY);
-            bool temp_changed = temperature_changed(s_ac_state.room_temp, new_room_temp, 0.3f) ||
-                                temperature_changed(s_ac_state.outdoor_temp, new_outdoor_temp, 0.3f) ||
-                                (s_ac_state.runtime_minutes != runtime_min);
+            bool temp_changed = (fabsf(s_ac_state.room_temp - new_room_temp) >= 0.3f) ||
+                                (s_ac_state.runtime_minutes != runtime_min) ||
+                                (s_ac_state.filter_clean != filter_dirty);
             s_ac_state.room_temp = new_room_temp;
             s_ac_state.outdoor_temp = new_outdoor_temp;
             s_ac_state.runtime_minutes = runtime_min;
+            s_ac_state.filter_clean = filter_dirty;
             xSemaphoreGive(s_state_mutex);
 
             if (temp_changed) {
-                ESP_LOGI(TAG, "Temperatura Retorno: %.1f °C, Horas Operación: %lu h",
-                         new_room_temp, (unsigned long)(runtime_min / 60));
+                ESP_LOGI(TAG, "Temperatura Retorno: %.1f °C, Horas Operación: %lu h, Filtro: %s",
+                         new_room_temp, (unsigned long)(runtime_min / 60), filter_dirty ? "LIMPIAR" : "OK");
                 update_all_zcl_attributes_from_ac(true);
             }
         }
         else if (sub_type == CN105_INFO_STATUS) {
-            bool new_operating = (packet[9] != 0x00);
+            bool new_operating = (packet[9] == 0x01);
             uint8_t new_freq = new_operating ? packet[8] : 0;
             uint16_t new_power = ((uint16_t)packet[10] << 8) | packet[11];
-            uint16_t new_energy = ((uint16_t)packet[12] << 8) | packet[13];
 
             xSemaphoreTake(s_state_mutex, portMAX_DELAY);
             bool status_changed = (s_ac_state.operating != new_operating) ||
                                   (s_ac_state.compressor_freq != new_freq) ||
-                                  (s_ac_state.input_power != new_power) ||
-                                  (s_ac_state.energy != new_energy);
+                                  (s_ac_state.input_power != new_power);
             s_ac_state.operating = new_operating;
             s_ac_state.compressor_freq = new_freq;
             s_ac_state.input_power = new_power;
-            s_ac_state.energy = new_energy;
             xSemaphoreGive(s_state_mutex);
 
             if (status_changed) {
                 ESP_LOGI(TAG, "Telemetría CN105 (0x06): Compresor=%u Hz, Operando=%s, Potencia=%u W",
                          new_freq, new_operating ? "ACTIVO" : "REPOSO", new_power);
-                update_all_zcl_attributes_from_ac(true);
-            }
-        }
-        else if (sub_type == CN105_INFO_SUB_MODE) {
-            uint8_t sub_mode = packet[8];
-            uint8_t stage = packet[9];
-            uint8_t auto_sub_mode = packet[10];
-            xSemaphoreTake(s_state_mutex, portMAX_DELAY);
-            bool changed = s_ac_state.sub_mode != sub_mode ||
-                           s_ac_state.auto_sub_mode != auto_sub_mode ||
-                           s_ac_state.stage != stage;
-            s_ac_state.sub_mode = sub_mode;
-            s_ac_state.auto_sub_mode = auto_sub_mode;
-            s_ac_state.stage = stage;
-            xSemaphoreGive(s_state_mutex);
-            if (changed) {
-                ESP_LOGI(TAG, "CN105 0x09: Submodo=0x%02X, AUTO=0x%02X", sub_mode, auto_sub_mode);
                 update_all_zcl_attributes_from_ac(true);
             }
         }
@@ -752,192 +605,8 @@ static bool cn105_parse_packet(const uint8_t *packet, size_t len, bool force_set
                 }
                 update_all_zcl_attributes_from_ac(true);
             }
-        } else {
-            return false;
-        }
-        return true;
-    }
-    return false;
-}
-
-/* Transacciones exclusivas de la tarea UART. Cada respuesta debe corresponder a
- * la petición enviada antes de avanzar al siguiente paso de instalador. */
-static bool cn105_receive_expected(uint8_t *response, uint8_t command, uint8_t subtype, uint32_t timeout_ms)
-{
-    int len = cn105_read_packet(response, 64, timeout_ms);
-    update_cn105_diagnostics(false, false);
-    if (len < 6 || response[1] != command || response[2] != 1 ||
-        response[3] != 0x30 || len != response[4] + 6) {
-        return false;
-    }
-    if (command == CN105_CMD_STATUS_RESP) {
-        return len == CN105_PACKET_LEN && response[5] == subtype;
-    }
-    if (command == CN105_CMD_INSTALLER_ACK) {
-        return response[4] >= 1;
-    }
-    return true;
-}
-
-static bool cn105_send_payload(uint8_t subtype, const uint8_t payload[15])
-{
-    uint8_t packet[CN105_PACKET_LEN] = {0xFC, 0x41, 0x01, 0x30, 0x10, subtype};
-    memcpy(packet + 6, payload, 15);
-    packet[21] = cn105_calc_checksum(packet, 21);
-    int written = uart_write_bytes(CN105_UART_PORT, (const char *)packet, sizeof(packet));
-    uart_wait_tx_done(CN105_UART_PORT, pdMS_TO_TICKS(150));
-    return written == (int)sizeof(packet);
-}
-
-static bool cn105_send_remote_temperature(int16_t temperature)
-{
-    if (temperature != 0 && (temperature < 900 || temperature > 4000)) {
-        return false;
-    }
-    uint8_t payload[15] = {0};
-    if (temperature == 0) {
-        payload[2] = 0x80; // Volver al sensor interno.
-    } else {
-        uint8_t half_degrees = (uint8_t)roundf(temperature / 50.0f);
-        payload[0] = 0x01;
-        payload[1] = half_degrees - 17;
-        payload[2] = half_degrees + 128;
-    }
-    uint8_t response[64];
-    if (!cn105_send_payload(0x07, payload) ||
-        !cn105_receive_expected(response, CN105_CMD_CONTROL_ACK, 0, 800)) {
-        update_all_zcl_attributes_from_ac(true);
-        return false;
-    }
-    xSemaphoreTake(s_state_mutex, portMAX_DELAY);
-    bool changed = s_ac_state.remote_temp != temperature;
-    s_ac_state.remote_temp = temperature;
-    xSemaphoreGive(s_state_mutex);
-    if (changed) {
-        update_all_zcl_attributes_from_ac(true);
-    }
-    return true;
-}
-
-static void cn105_publish_functions(cn105_function_status_t status, bool installer, const uint8_t *table)
-{
-    uint8_t status_byte = status;
-    uint8_t installer_byte = installer;
-    esp_zb_lock_acquire(portMAX_DELAY);
-    esp_zb_zcl_set_attribute_val(HA_THERMOSTAT_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT,
-            ESP_ZB_ZCL_CLUSTER_SERVER_ROLE, ATTR_THERMOSTAT_CN105_FUNCTION_STATUS_ID, &status_byte, false);
-    esp_zb_zcl_set_attribute_val(HA_THERMOSTAT_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT,
-            ESP_ZB_ZCL_CLUSTER_SERVER_ROLE, ATTR_THERMOSTAT_CN105_INSTALLER_ID, &installer_byte, false);
-    if (table) {
-        const char hex[] = "0123456789ABCDEF";
-        uint8_t text[CN105_FUNCTION_BYTES * 2 + 1];
-        text[0] = CN105_FUNCTION_BYTES * 2;
-        for (size_t i = 0; i < CN105_FUNCTION_BYTES; i++) {
-            text[1 + i * 2] = hex[table[i] >> 4];
-            text[2 + i * 2] = hex[table[i] & 0x0F];
-        }
-        esp_zb_zcl_set_attribute_val(HA_THERMOSTAT_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT,
-                ESP_ZB_ZCL_CLUSTER_SERVER_ROLE, ATTR_THERMOSTAT_CN105_FUNCTION_TABLE_ID, text, false);
-    }
-    esp_zb_lock_release();
-    if (table) report_thermostat_attribute(ATTR_THERMOSTAT_CN105_FUNCTION_TABLE_ID);
-    report_thermostat_attribute(ATTR_THERMOSTAT_CN105_INSTALLER_ID);
-    report_thermostat_attribute(ATTR_THERMOSTAT_CN105_FUNCTION_STATUS_ID);
-}
-
-static bool cn105_read_function_table(uint8_t table[CN105_FUNCTION_BYTES])
-{
-    uint8_t response[64];
-    const uint8_t requests[] = {CN105_FUNCTION_READ_1, CN105_FUNCTION_READ_2};
-    for (size_t i = 0; i < sizeof(requests); i++) {
-        vTaskDelay(pdMS_TO_TICKS(200));
-        if (cn105_send_info_request(requests[i]) != ESP_OK ||
-            !cn105_receive_expected(response, CN105_CMD_STATUS_RESP, requests[i], 1000)) {
-            return false;
-        }
-        memcpy(table + i * 15, response + 6, 15);
-        bool populated = false;
-        for (size_t j = 0; j < 15; j++) {
-            if (response[6 + j] != 0) populated = true;
-        }
-        if (!populated) return false;
-    }
-    return true;
-}
-
-static int cn105_find_function(const uint8_t table[CN105_FUNCTION_BYTES], uint8_t code)
-{
-    for (int i = 0; i < CN105_FUNCTION_BYTES; i++) {
-        if (100 + (table[i] >> 2) == code) return i;
-    }
-    return -1;
-}
-
-/* En algunas unidades una lectura de funciones detiene la climatización.
- * Comprobar el apagado con una respuesta reciente antes de entrar al instalador. */
-static void cn105_run_functions(uint16_t command)
-{
-    uint8_t response[64];
-    uint8_t table[CN105_FUNCTION_BYTES] = {0};
-    cn105_publish_functions(CN105_FUNCTION_BUSY, false, table);
-    if (cn105_send_info_request(CN105_INFO_SETTINGS) != ESP_OK ||
-        !cn105_receive_expected(response, CN105_CMD_STATUS_RESP, CN105_INFO_SETTINGS, 1000)) {
-        cn105_publish_functions(CN105_FUNCTION_UNAVAILABLE, false, NULL);
-        return;
-    }
-    cn105_parse_packet(response, CN105_PACKET_LEN, false);
-    if (response[8] != 0) {
-        cn105_publish_functions(CN105_FUNCTION_POWER_ON, false, NULL);
-        return;
-    }
-    const uint8_t installer_packet[] = {0xFC, 0x5B, 0x01, 0x30, 0x01, 0xC9, 0xAA};
-    vTaskDelay(pdMS_TO_TICKS(200));
-    int written = uart_write_bytes(CN105_UART_PORT, (const char *)installer_packet, sizeof(installer_packet));
-    uart_wait_tx_done(CN105_UART_PORT, pdMS_TO_TICKS(100));
-    bool installer = written == (int)sizeof(installer_packet) &&
-                     cn105_receive_expected(response, CN105_CMD_INSTALLER_ACK, 0, 5000);
-    cn105_function_status_t status = CN105_FUNCTION_UNAVAILABLE;
-    bool table_valid = cn105_read_function_table(table);
-    if (table_valid) {
-        status = CN105_FUNCTION_OK;
-        if (command != 1) {
-            uint8_t code = command >> 8;
-            uint8_t value = command & 0xFF;
-            int index = cn105_find_function(table, code);
-            if (index < 0 || (table[index] & 3) == 0) {
-                status = CN105_FUNCTION_NOT_SUPPORTED;
-            } else if ((table[index] & 3) != value) {
-                table[index] = (table[index] & 0xFC) | value;
-                uint8_t expected[CN105_FUNCTION_BYTES];
-                memcpy(expected, table, sizeof(expected));
-                vTaskDelay(pdMS_TO_TICKS(200));
-                bool ack1 = cn105_send_payload(CN105_FUNCTION_WRITE_1, table) &&
-                            cn105_receive_expected(response, CN105_CMD_CONTROL_ACK, 0, 1000);
-                bool ack2 = false;
-                if (ack1) {
-                    vTaskDelay(pdMS_TO_TICKS(200));
-                    ack2 = cn105_send_payload(CN105_FUNCTION_WRITE_2, table + 15) &&
-                           cn105_receive_expected(response, CN105_CMD_CONTROL_ACK, 0, 1000);
-                }
-                // Incluso si se pierde un ACK, comprobar la tabla realmente guardada.
-                table_valid = cn105_read_function_table(table);
-                index = table_valid ? cn105_find_function(table, code) : -1;
-                if (!ack1 || !ack2 || index < 0 || (table[index] & 3) != value ||
-                    memcmp(table, expected, sizeof(expected)) != 0) {
-                    status = CN105_FUNCTION_VERIFY_FAILED;
-                }
-            }
         }
     }
-    cn105_publish_functions(status, installer, table_valid ? table : NULL);
-    // Volver al handshake estándar antes de procesar nuevos comandos.
-    xSemaphoreTake(s_state_mutex, portMAX_DELAY);
-    s_ac_state.connected = false;
-    xSemaphoreGive(s_state_mutex);
-    s_cn105_settings_received = false;
-    s_cn105_temp_encoding = CN105_TEMP_ENCODING_A;
-    cn105_invalidate_sub_mode();
-    update_cn105_diagnostics(true, false);
 }
 
 /* ========================================================================= */
@@ -972,20 +641,8 @@ static void uart_cn105_task(void *pvParameters)
 
     uint8_t rx_buf[64] = {0};
     uint8_t poll_phase = 0;
-    const uint8_t poll_requests[] = {
-        CN105_INFO_SETTINGS, CN105_INFO_ROOM_TEMP,
-        CN105_INFO_SETTINGS, CN105_INFO_STATUS,
-        CN105_INFO_SETTINGS, CN105_INFO_SUB_MODE,
-        CN105_INFO_SETTINGS, CN105_INFO_ERROR,
-    };
     int consecutive_timeouts = 0;
     TickType_t last_poll_time = xTaskGetTickCount();
-    int16_t remote_requested = 0;
-    TickType_t remote_updated = 0;
-    TickType_t remote_attempt = 0;
-    bool remote_pending = true;
-    bool remote_dirty = true;
-    bool remote_used = false;
 
     while (1) {
         if (applied_pinout != s_cn105_pinout) {
@@ -1001,15 +658,9 @@ static void uart_cn105_task(void *pvParameters)
             gpio_set_pull_mode(rx_pin, GPIO_PULLUP_ONLY);
             xSemaphoreTake(s_state_mutex, portMAX_DELAY);
             s_ac_state.connected = false;
-            s_ac_state.wide_vane = CN105_UNKNOWN_BYTE;
-            s_ac_state.wide_vane_adjust = false;
             xSemaphoreGive(s_state_mutex);
             consecutive_timeouts = 0;
             poll_phase = 0;
-            s_cn105_temp_encoding = CN105_TEMP_ENCODING_A;
-            s_cn105_settings_received = false;
-            remote_pending = remote_dirty = true;
-            cn105_invalidate_sub_mode();
             s_cn105_rx_count = 0;
             s_cn105_rx_bytes = 0;
             s_cn105_headers = 0;
@@ -1020,64 +671,17 @@ static void uart_cn105_task(void *pvParameters)
             report_thermostat_attribute(ATTR_THERMOSTAT_CN105_PINOUT_ID);
             ESP_LOGI(TAG, "CN105 pinout aplicado: TX GPIO%d, RX GPIO%d", tx_pin, rx_pin);
         }
-        TickType_t now = xTaskGetTickCount();
-        if (remote_requested != 0 &&
-            (now - remote_updated) >= pdMS_TO_TICKS(CN105_REMOTE_TIMEOUT_MS)) {
-            remote_requested = 0;
-            remote_pending = remote_dirty = true;
-        }
-        if (s_ac_state.connected && s_cn105_settings_received &&
-            (remote_pending || remote_requested != 0) &&
-            (remote_dirty || (now - remote_attempt) >= pdMS_TO_TICKS(CN105_REMOTE_KEEPALIVE_MS))) {
-            vTaskDelay(pdMS_TO_TICKS(200));
-            remote_attempt = xTaskGetTickCount();
-            if (remote_requested != 0) remote_used = true;
-            bool remote_sent = cn105_send_remote_temperature(remote_requested);
-            if (remote_sent && remote_requested == 0) remote_used = false;
-            remote_pending = !remote_sent && remote_used;
-            remote_dirty = false;
-            continue;
-        }
-        /* 1. Atender comandos pendientes tras leer ajustes y detectar la codificación. */
+        /* 1. Atender comandos pendientes desde Zigbee (Prioridad máxima) */
         ac_command_t cmd;
-        if (s_ac_state.connected && s_cn105_settings_received &&
-            xQueueReceive(s_cn105_cmd_queue, &cmd, 0) == pdTRUE) {
-            if (cmd.change_mask & CMD_CHANGE_REMOTE_TEMP) {
-                remote_requested = cmd.remote_temp;
-                remote_updated = cmd.received_tick;
-                remote_pending = remote_dirty = true;
-                continue;
-            }
-            if (cmd.change_mask & CMD_CHANGE_FUNCTION) {
-                if ((now - cmd.received_tick) >= pdMS_TO_TICKS(30000)) {
-                    cn105_publish_functions(CN105_FUNCTION_UNAVAILABLE, false, NULL);
-                    continue;
-                }
-                vTaskDelay(pdMS_TO_TICKS(200));
-                cn105_run_functions(cmd.function_command);
-                if (!s_ac_state.connected) {
-                    poll_phase = 0;
-                    remote_pending = remote_dirty = true;
-                }
-                continue;
-            }
-            if ((cmd.change_mask & CMD_CHANGE_WIDE_VANE) &&
-                s_ac_state.wide_vane == CN105_UNKNOWN_BYTE) {
-                ESP_LOGW(TAG, "La unidad no informa de lama horizontal");
-                update_all_zcl_attributes_from_ac(true);
-                continue;
-            }
+        if (xQueueReceive(s_cn105_cmd_queue, &cmd, 0) == pdTRUE) {
             vTaskDelay(pdMS_TO_TICKS(100)); // Margen de separación entre tramas
-            if (cn105_send_set_packet(&cmd) != ESP_OK) {
-                ESP_LOGW(TAG, "No se pudo enviar el comando CN105");
-                continue;
-            }
+            cn105_send_set_packet(&cmd);
 
             /* Esperar ACK */
             int ack_len = cn105_read_packet(rx_buf, sizeof(rx_buf), 600);
             update_cn105_diagnostics(false, false);
             if (ack_len > 0) {
-                cn105_parse_packet(rx_buf, (size_t)ack_len, false);
+                cn105_parse_packet(rx_buf, (size_t)ack_len);
             }
 
             /* Forzar sincronización inmediata para confirmar cambios */
@@ -1086,8 +690,7 @@ static void uart_cn105_task(void *pvParameters)
             int resp_len = cn105_read_packet(rx_buf, sizeof(rx_buf), 800);
             update_cn105_diagnostics(false, false);
             if (resp_len > 0) {
-                /* Confirmar la consigna real aunque la máquina la redondee o la rechace. */
-                cn105_parse_packet(rx_buf, (size_t)resp_len, true);
+                cn105_parse_packet(rx_buf, (size_t)resp_len);
             }
             last_poll_time = xTaskGetTickCount();
             continue;
@@ -1100,44 +703,57 @@ static void uart_cn105_task(void *pvParameters)
             int len = cn105_read_packet(rx_buf, sizeof(rx_buf), 1000);
             update_cn105_diagnostics(false, false);
             if (len > 0) {
-                cn105_parse_packet(rx_buf, (size_t)len, false);
+                cn105_parse_packet(rx_buf, (size_t)len);
             }
             vTaskDelay(pdMS_TO_TICKS(2000));
             continue;
         }
 
         /* 3. Polling periódico de estado y telemetría (cada 1.2 segundos, priorizando ajustes) */
-        now = xTaskGetTickCount();
+        TickType_t now = xTaskGetTickCount();
         if ((now - last_poll_time) >= pdMS_TO_TICKS(1200)) {
             last_poll_time = now;
 
-            uint8_t request = poll_requests[poll_phase];
-            cn105_send_info_request(request);
-            poll_phase = (poll_phase + 1) % (sizeof(poll_requests) / sizeof(poll_requests[0]));
+            switch (poll_phase) {
+                case 0:
+                    cn105_send_info_request(CN105_INFO_SETTINGS);
+                    poll_phase = 1;
+                    break;
+                case 1:
+                    cn105_send_info_request(CN105_INFO_ROOM_TEMP);
+                    poll_phase = 2;
+                    break;
+                case 2:
+                    cn105_send_info_request(CN105_INFO_SETTINGS);
+                    poll_phase = 3;
+                    break;
+                case 3:
+                    cn105_send_info_request(CN105_INFO_STATUS); // 0x06: Compresor, Estado y Potencia
+                    poll_phase = 4;
+                    break;
+                case 4:
+                    cn105_send_info_request(CN105_INFO_SETTINGS);
+                    poll_phase = 5;
+                    break;
+                case 5:
+                default:
+                    cn105_send_info_request(CN105_INFO_ERROR);  // 0x04: Diagnóstico de fallos
+                    poll_phase = 0;
+                    break;
+            }
 
             int rlen = cn105_read_packet(rx_buf, sizeof(rx_buf), 800);
             update_cn105_diagnostics(false, false);
-            bool parsed = rlen > 0 && cn105_parse_packet(rx_buf, (size_t)rlen, false);
-            if (parsed && rlen == CN105_PACKET_LEN &&
-                rx_buf[1] == CN105_CMD_STATUS_RESP && rx_buf[5] == request) {
+            if (rlen > 0) {
                 consecutive_timeouts = 0;
-            } else if (request == CN105_INFO_SUB_MODE) {
-                /* 0x09 es opcional: algunas máquinas no responden a esta consulta. */
-                cn105_invalidate_sub_mode();
+                cn105_parse_packet(rx_buf, (size_t)rlen);
             } else {
                 consecutive_timeouts++;
-                if (consecutive_timeouts >= 16) {
+                if (consecutive_timeouts >= 16) { // ~20s sin recibir respuesta de la máquina
                     ESP_LOGW(TAG, "Pérdida de enlace CN105 (%d timeouts). Reiniciando handshake...", consecutive_timeouts);
                     xSemaphoreTake(s_state_mutex, portMAX_DELAY);
                     s_ac_state.connected = false;
-                    s_ac_state.wide_vane = CN105_UNKNOWN_BYTE;
-                    s_ac_state.wide_vane_adjust = false;
                     xSemaphoreGive(s_state_mutex);
-                    s_cn105_temp_encoding = CN105_TEMP_ENCODING_A;
-                    s_cn105_settings_received = false;
-                    remote_pending = remote_dirty = true;
-                    poll_phase = 0;
-                    cn105_invalidate_sub_mode();
                     update_cn105_diagnostics(true, false);
                     consecutive_timeouts = 0;
                 }
@@ -1245,14 +861,7 @@ static void update_all_zcl_attributes_from_ac(bool force_report)
     bool is_operating = s_ac_state.operating;
     uint16_t err_code = s_ac_state.error_code;
     uint32_t runtime_min = s_ac_state.runtime_minutes;
-    uint8_t sub_mode = s_ac_state.sub_mode;
-    uint8_t auto_sub_mode = s_ac_state.auto_sub_mode;
-    uint8_t stage = s_ac_state.stage;
-    uint8_t vane = s_ac_state.vane;
-    uint8_t wide_vane = s_ac_state.wide_vane;
-    uint16_t input_power = s_ac_state.input_power;
-    uint16_t energy = s_ac_state.energy;
-    int16_t remote_temp = s_ac_state.remote_temp;
+    bool filter_clean = s_ac_state.filter_clean;
     xSemaphoreGive(s_state_mutex);
 
     /* Conversión de unidades (grados centígrados a centésimas; 0x8000 = Invalid/Unmeasured en ZCL) */
@@ -1295,13 +904,7 @@ static void update_all_zcl_attributes_from_ac(bool force_report)
             case CN105_MODE_FAN:  zcl_running_state = 0x0004; break;
             case CN105_MODE_AUTO:
             default:
-                if (auto_sub_mode == CN105_AUTO_SUB_MODE_HEAT) {
-                    zcl_running_state = 0x0001;
-                } else if (auto_sub_mode == CN105_AUTO_SUB_MODE_COOL) {
-                    zcl_running_state = 0x0002;
-                } else if (isfinite(t_target) && isfinite(t_room)) {
-                    zcl_running_state = (t_target > t_room) ? 0x0001 : 0x0002;
-                }
+                zcl_running_state = (t_target > t_room) ? 0x0001 : 0x0002;
                 break;
         }
     }
@@ -1309,9 +912,7 @@ static void update_all_zcl_attributes_from_ac(bool force_report)
     uint8_t zcl_pi_demand = comp_freq;
     uint32_t zcl_error_code = (uint32_t)err_code;
     uint16_t zcl_comp_freq = (uint16_t)comp_freq;
-    /* El bit 0x01 es un posible aviso de filtro; su significado depende del modelo. */
-    uint8_t zcl_filter_clean = sub_mode == CN105_UNKNOWN_BYTE ?
-                               CN105_UNKNOWN_BYTE : !!(sub_mode & CN105_SUB_MODE_FILTER_BIT);
+    uint8_t zcl_filter_clean = filter_clean ? 1 : 0;
     uint32_t zcl_runtime_hours = runtime_min / 60;
 
     esp_zb_lock_acquire(portMAX_DELAY);
@@ -1383,25 +984,6 @@ static void update_all_zcl_attributes_from_ac(bool force_report)
                                  ATTR_THERMOSTAT_CUSTOM_RUNTIME_HOURS_ID,
                                  &zcl_runtime_hours, false);
 
-    esp_zb_zcl_set_attribute_val(HA_THERMOSTAT_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT,
-            ESP_ZB_ZCL_CLUSTER_SERVER_ROLE, ATTR_THERMOSTAT_CN105_SUB_MODE_ID, &sub_mode, false);
-    esp_zb_zcl_set_attribute_val(HA_THERMOSTAT_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT,
-            ESP_ZB_ZCL_CLUSTER_SERVER_ROLE, ATTR_THERMOSTAT_CN105_AUTO_SUB_MODE_ID, &auto_sub_mode, false);
-    esp_zb_zcl_set_attribute_val(HA_THERMOSTAT_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT,
-            ESP_ZB_ZCL_CLUSTER_SERVER_ROLE, ATTR_THERMOSTAT_CN105_FAN_SPEED_ID, &fan, false);
-    esp_zb_zcl_set_attribute_val(HA_THERMOSTAT_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT,
-            ESP_ZB_ZCL_CLUSTER_SERVER_ROLE, ATTR_THERMOSTAT_CN105_VANE_ID, &vane, false);
-    esp_zb_zcl_set_attribute_val(HA_THERMOSTAT_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT,
-            ESP_ZB_ZCL_CLUSTER_SERVER_ROLE, ATTR_THERMOSTAT_CN105_WIDE_VANE_ID, &wide_vane, false);
-    esp_zb_zcl_set_attribute_val(HA_THERMOSTAT_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT,
-            ESP_ZB_ZCL_CLUSTER_SERVER_ROLE, ATTR_THERMOSTAT_CN105_POWER_ID, &input_power, false);
-    esp_zb_zcl_set_attribute_val(HA_THERMOSTAT_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT,
-            ESP_ZB_ZCL_CLUSTER_SERVER_ROLE, ATTR_THERMOSTAT_CN105_ENERGY_ID, &energy, false);
-    esp_zb_zcl_set_attribute_val(HA_THERMOSTAT_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT,
-            ESP_ZB_ZCL_CLUSTER_SERVER_ROLE, ATTR_THERMOSTAT_CN105_STAGE_ID, &stage, false);
-    esp_zb_zcl_set_attribute_val(HA_THERMOSTAT_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT,
-            ESP_ZB_ZCL_CLUSTER_SERVER_ROLE, ATTR_THERMOSTAT_CN105_REMOTE_TEMP_ID, &remote_temp, false);
-
     /* Actualizar Atributos Fan Control */
     esp_zb_zcl_set_attribute_val(HA_THERMOSTAT_ENDPOINT,
                                  ESP_ZB_ZCL_CLUSTER_ID_FAN_CONTROL,
@@ -1429,84 +1011,8 @@ static void update_all_zcl_attributes_from_ac(bool force_report)
         report_thermostat_attribute(ATTR_THERMOSTAT_CUSTOM_COMP_FREQ_ID);
         report_thermostat_attribute(ATTR_THERMOSTAT_CUSTOM_FILTER_CLEAN_ID);
         report_thermostat_attribute(ATTR_THERMOSTAT_CUSTOM_RUNTIME_HOURS_ID);
-        report_thermostat_attribute(ATTR_THERMOSTAT_CN105_SUB_MODE_ID);
-        report_thermostat_attribute(ATTR_THERMOSTAT_CN105_AUTO_SUB_MODE_ID);
-        report_thermostat_attribute(ATTR_THERMOSTAT_CN105_FAN_SPEED_ID);
-        report_thermostat_attribute(ATTR_THERMOSTAT_CN105_VANE_ID);
-        report_thermostat_attribute(ATTR_THERMOSTAT_CN105_WIDE_VANE_ID);
-        report_thermostat_attribute(ATTR_THERMOSTAT_CN105_POWER_ID);
-        report_thermostat_attribute(ATTR_THERMOSTAT_CN105_ENERGY_ID);
-        report_thermostat_attribute(ATTR_THERMOSTAT_CN105_STAGE_ID);
-        report_thermostat_attribute(ATTR_THERMOSTAT_CN105_REMOTE_TEMP_ID);
         report_fan_attribute(ESP_ZB_ZCL_ATTR_FAN_CONTROL_FAN_MODE_ID);
     }
-}
-
-static void ota_set_query_status(ota_query_status_t status)
-{
-    s_ota_query_status = status;
-    uint8_t value = status;
-    esp_zb_zcl_set_attribute_val(HA_THERMOSTAT_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT,
-            ESP_ZB_ZCL_CLUSTER_SERVER_ROLE, ATTR_THERMOSTAT_OTA_QUERY_STATUS_ID, &value, false);
-}
-
-static esp_err_t ota_request_query(void)
-{
-    if (!s_zb_connected || s_ota_active || s_ota_ready_to_reboot) {
-        return ESP_ERR_INVALID_STATE;
-    }
-
-    int64_t now = esp_timer_get_time();
-    if (s_ota_query_status == OTA_QUERY_WAITING &&
-        now - s_ota_requested_us < OTA_QUERY_TIMEOUT_US) {
-        return ESP_OK;
-    }
-
-    /* El SDK envía la primera consulta al cabo de un minuto y las siguientes
-     * con el intervalo configurado para el cliente. */
-    /* Cada petición programa su propia alarma: cancelar la anterior. */
-    (void)esp_zb_ota_upgrade_client_query_image_stop();
-    esp_err_t err = esp_zb_ota_upgrade_client_query_image_req(OTA_SERVER_ADDRESS, OTA_SERVER_ENDPOINT);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "OTA: no se pudo iniciar consulta: %s", esp_err_to_name(err));
-        ota_set_query_status(OTA_QUERY_ERROR);
-        return err;
-    }
-    s_ota_queries_started = true;
-    s_ota_requested_us = now;
-    ota_set_query_status(OTA_QUERY_WAITING);
-    err = esp_zb_ota_upgrade_client_query_interval_set(HA_THERMOSTAT_ENDPOINT, OTA_QUERY_INTERVAL_MIN);
-    if (err != ESP_OK) {
-        /* El intervalo también se inicializa al registrar el clúster. */
-        ESP_LOGW(TAG, "OTA: no se pudo ajustar intervalo: %s", esp_err_to_name(err));
-    }
-    ESP_LOGI(TAG, "OTA: consulta solicitada; intervalo %u min", OTA_QUERY_INTERVAL_MIN);
-    return ESP_OK;
-}
-
-static void ota_refresh_diagnostics(uint8_t param)
-{
-    (void)param;
-    int64_t now = esp_timer_get_time();
-    uint32_t age = s_ota_last_reply_us < 0 ? UINT32_MAX :
-                   (uint32_t)((now - s_ota_last_reply_us) / 1000000LL);
-    esp_zb_zcl_set_attribute_val(HA_THERMOSTAT_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT,
-            ESP_ZB_ZCL_CLUSTER_SERVER_ROLE, ATTR_THERMOSTAT_OTA_LAST_CHECK_AGE_ID, &age, false);
-    if (s_ota_query_status == OTA_QUERY_WAITING &&
-        now - s_ota_requested_us >= OTA_QUERY_TIMEOUT_US) {
-        ESP_LOGW(TAG, "OTA: no se recibió respuesta a la consulta");
-        ota_set_query_status(OTA_QUERY_ERROR);
-    }
-    if (s_ota_last_reply_us >= 0 && !s_ota_active && !s_ota_ready_to_reboot &&
-        age > OTA_QUERY_INTERVAL_MIN * 60U + OTA_QUERY_TIMEOUT_US / 1000000LL &&
-        s_ota_query_status != OTA_QUERY_ERROR) {
-        ESP_LOGW(TAG, "OTA: la última respuesta está fuera del intervalo esperado");
-        ota_set_query_status(OTA_QUERY_ERROR);
-    }
-    if (!s_ota_queries_started && s_zb_connected) {
-        (void)ota_request_query();
-    }
-    esp_zb_scheduler_alarm(ota_refresh_diagnostics, 0, OTA_DIAGNOSTIC_INTERVAL_MS);
 }
 
 /**
@@ -1551,74 +1057,9 @@ static esp_err_t zb_attribute_handler(const esp_zb_zcl_set_attr_value_message_t 
     ac_command_t cmd = {0};
 
     if (cluster_id == ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT) {
-        if (attr_id == ATTR_THERMOSTAT_OTA_CHECK_ID) {
-            if (!message->attribute.data.value || message->attribute.data.size != 1 ||
-                message->attribute.data.type != ESP_ZB_ZCL_ATTR_TYPE_U8 ||
-                *(uint8_t *)message->attribute.data.value != 1) return ESP_ERR_INVALID_ARG;
-            esp_err_t err = ota_request_query();
-            uint8_t reset = 0;
-            esp_zb_zcl_set_attribute_val(HA_THERMOSTAT_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT,
-                    ESP_ZB_ZCL_CLUSTER_SERVER_ROLE, ATTR_THERMOSTAT_OTA_CHECK_ID, &reset, false);
-            return err;
-        }
-        if (attr_id == ATTR_THERMOSTAT_CN105_FAN_SPEED_ID ||
-            attr_id == ATTR_THERMOSTAT_CN105_VANE_ID ||
-            attr_id == ATTR_THERMOSTAT_CN105_WIDE_VANE_ID) {
-            if (!message->attribute.data.value || message->attribute.data.size != 1 ||
-                message->attribute.data.type != ESP_ZB_ZCL_ATTR_TYPE_8BIT_ENUM) return ESP_ERR_INVALID_ARG;
-            uint8_t value = *(uint8_t *)message->attribute.data.value;
-            if (attr_id == ATTR_THERMOSTAT_CN105_FAN_SPEED_ID) {
-                if (value > 6 || value == 4) return ESP_ERR_INVALID_ARG;
-                cmd.change_mask = CMD_CHANGE_FAN;
-                cmd.fan_speed = value;
-            } else if (attr_id == ATTR_THERMOSTAT_CN105_VANE_ID) {
-                if (value > 7 || value == 6) return ESP_ERR_INVALID_ARG;
-                cmd.change_mask = CMD_CHANGE_VANE;
-                cmd.vane = value;
-            } else {
-                if (value > 5 && value != 8 && value != 12) return ESP_ERR_INVALID_ARG;
-                cmd.change_mask = CMD_CHANGE_WIDE_VANE;
-                cmd.wide_vane = value;
-            }
-            return xQueueSend(s_cn105_cmd_queue, &cmd, 0) == pdTRUE ? ESP_OK : ESP_FAIL;
-        }
-        else if (attr_id == ATTR_THERMOSTAT_CN105_REMOTE_TEMP_ID) {
-            if (!message->attribute.data.value || message->attribute.data.size != 2 ||
-                message->attribute.data.type != ESP_ZB_ZCL_ATTR_TYPE_S16) return ESP_ERR_INVALID_ARG;
-            int16_t value;
-            memcpy(&value, message->attribute.data.value, sizeof(value));
-            if (value != 0 && (value < 900 || value > 4000)) return ESP_ERR_INVALID_ARG;
-            cmd.change_mask = CMD_CHANGE_REMOTE_TEMP;
-            cmd.remote_temp = (int16_t)(roundf(value / 50.0f) * 50.0f);
-            cmd.received_tick = xTaskGetTickCount();
-            return xQueueSend(s_cn105_cmd_queue, &cmd, 0) == pdTRUE ? ESP_OK : ESP_FAIL;
-        }
-        else if (attr_id == ATTR_THERMOSTAT_CN105_FUNCTION_COMMAND_ID) {
-            if (!message->attribute.data.value || message->attribute.data.size != 2 ||
-                message->attribute.data.type != ESP_ZB_ZCL_ATTR_TYPE_U16) return ESP_ERR_INVALID_ARG;
-            uint16_t value;
-            memcpy(&value, message->attribute.data.value, sizeof(value));
-            uint8_t code = value >> 8;
-            uint8_t setting = value & 0xFF;
-            if (value != 1 && (code < 101 || code > 128 || setting < 1 || setting > 3)) {
-                return ESP_ERR_INVALID_ARG;
-            }
-            xSemaphoreTake(s_state_mutex, portMAX_DELAY);
-            bool connected = s_ac_state.connected;
-            xSemaphoreGive(s_state_mutex);
-            if (!connected) return ESP_FAIL;
-            cmd.change_mask = CMD_CHANGE_FUNCTION;
-            cmd.function_command = value;
-            cmd.received_tick = xTaskGetTickCount();
-            return xQueueSend(s_cn105_cmd_queue, &cmd, 0) == pdTRUE ? ESP_OK : ESP_FAIL;
-        }
-        else if (attr_id == ESP_ZB_ZCL_ATTR_THERMOSTAT_OCCUPIED_COOLING_SETPOINT_ID ||
+        if (attr_id == ESP_ZB_ZCL_ATTR_THERMOSTAT_OCCUPIED_COOLING_SETPOINT_ID ||
             attr_id == ESP_ZB_ZCL_ATTR_THERMOSTAT_OCCUPIED_HEATING_SETPOINT_ID) {
             int16_t val = *(int16_t *)message->attribute.data.value;
-            if (val < 1600 || val > 3100) {
-                ESP_LOGW(TAG, "Consigna Zigbee fuera de rango: %d", val);
-                return ESP_ERR_INVALID_ARG;
-            }
             float new_temp = (float)val / 100.0f;
             cmd.change_mask |= CMD_CHANGE_TEMP;
             cmd.target_temp = new_temp;
@@ -1716,6 +1157,68 @@ static esp_err_t zb_identify_effect_handler(const esp_zb_zcl_identify_effect_mes
     s_identify_until_us = esp_timer_get_time() + 3000000LL;
     ESP_LOGI(TAG, "Zigbee -> Identify effect: LED parpadeará 3 s");
     return ESP_OK;
+}
+
+static void ota_set_query_status(ota_query_status_t status)
+{
+    s_ota_query_status = status;
+}
+
+static esp_err_t ota_request_query(void)
+{
+    if (!s_zb_connected || s_ota_active || s_ota_ready_to_reboot) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    int64_t now = esp_timer_get_time();
+    if (s_ota_query_status == OTA_QUERY_WAITING &&
+        now - s_ota_requested_us < OTA_QUERY_TIMEOUT_US) {
+        return ESP_OK;
+    }
+
+    /* El SDK envía la primera consulta al cabo de un minuto y las siguientes
+     * con el intervalo configurado para el cliente. */
+    /* Cada petición programa su propia alarma: cancelar la anterior. */
+    (void)esp_zb_ota_upgrade_client_query_image_stop();
+    esp_err_t err = esp_zb_ota_upgrade_client_query_image_req(OTA_SERVER_ADDRESS, OTA_SERVER_ENDPOINT);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "OTA: no se pudo iniciar consulta: %s", esp_err_to_name(err));
+        ota_set_query_status(OTA_QUERY_ERROR);
+        return err;
+    }
+    s_ota_queries_started = true;
+    s_ota_requested_us = now;
+    ota_set_query_status(OTA_QUERY_WAITING);
+    err = esp_zb_ota_upgrade_client_query_interval_set(HA_THERMOSTAT_ENDPOINT, OTA_QUERY_INTERVAL_MIN);
+    if (err != ESP_OK) {
+        /* El intervalo también se inicializa al registrar el clúster. */
+        ESP_LOGW(TAG, "OTA: no se pudo ajustar intervalo: %s", esp_err_to_name(err));
+    }
+    ESP_LOGI(TAG, "OTA: consulta solicitada; intervalo %u min", OTA_QUERY_INTERVAL_MIN);
+    return ESP_OK;
+}
+
+static void ota_refresh_diagnostics(uint8_t param)
+{
+    (void)param;
+    int64_t now = esp_timer_get_time();
+    uint32_t age = s_ota_last_reply_us < 0 ? UINT32_MAX :
+                   (uint32_t)((now - s_ota_last_reply_us) / 1000000LL);
+    if (s_ota_query_status == OTA_QUERY_WAITING &&
+        now - s_ota_requested_us >= OTA_QUERY_TIMEOUT_US) {
+        ESP_LOGW(TAG, "OTA: no se recibió respuesta a la consulta");
+        ota_set_query_status(OTA_QUERY_ERROR);
+    }
+    if (s_ota_last_reply_us >= 0 && !s_ota_active && !s_ota_ready_to_reboot &&
+        age > OTA_QUERY_INTERVAL_MIN * 60U + OTA_QUERY_TIMEOUT_US / 1000000LL &&
+        s_ota_query_status != OTA_QUERY_ERROR) {
+        ESP_LOGW(TAG, "OTA: la última respuesta está fuera del intervalo esperado");
+        ota_set_query_status(OTA_QUERY_ERROR);
+    }
+    if (!s_ota_queries_started && s_zb_connected) {
+        (void)ota_request_query();
+    }
+    esp_zb_scheduler_alarm(ota_refresh_diagnostics, 0, OTA_DIAGNOSTIC_INTERVAL_MS);
 }
 
 static uint16_t ota_read_u16_le(const uint8_t *value)
@@ -1880,9 +1383,6 @@ static esp_err_t ota_query_response_handler(const esp_zb_zcl_ota_upgrade_query_i
     }
 
     s_ota_last_reply_us = esp_timer_get_time();
-    uint32_t age = 0;
-    esp_zb_zcl_set_attribute_val(HA_THERMOSTAT_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT,
-            ESP_ZB_ZCL_CLUSTER_SERVER_ROLE, ATTR_THERMOSTAT_OTA_LAST_CHECK_AGE_ID, &age, false);
     if (message->info.status == ESP_ZB_ZCL_STATUS_NO_IMAGE_AVAILABLE ||
         message->query_status == ESP_ZB_ZCL_STATUS_NO_IMAGE_AVAILABLE) {
         ota_set_query_status(OTA_QUERY_NO_UPDATE);
@@ -2050,10 +1550,6 @@ static void register_zigbee_clusters(void)
     static char s_model_id[]     = "\x13" "Mitsubishi_CN105_C6";
     esp_zb_basic_cluster_add_attr(basic_cluster, ESP_ZB_ZCL_ATTR_BASIC_MANUFACTURER_NAME_ID, s_manufacturer);
     esp_zb_basic_cluster_add_attr(basic_cluster, ESP_ZB_ZCL_ATTR_BASIC_MODEL_IDENTIFIER_ID, s_model_id);
-    static char sw_build_id[17];
-    sw_build_id[0] = (char)snprintf(sw_build_id + 1, sizeof(sw_build_id) - 1, "%.15s",
-            esp_app_get_description()->version);
-    ESP_ERROR_CHECK(esp_zb_basic_cluster_add_attr(basic_cluster, ESP_ZB_ZCL_ATTR_BASIC_SW_BUILD_ID, sw_build_id));
     esp_zb_cluster_list_add_basic_cluster(cluster_list, basic_cluster, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE);
 
     /* 2. Identify Cluster */
@@ -2113,7 +1609,7 @@ static void register_zigbee_clusters(void)
                             ESP_ZB_ZCL_ATTR_ACCESS_READ_ONLY | ESP_ZB_ZCL_ATTR_ACCESS_REPORTING,
                             &comp_freq_init);
 
-    uint8_t filter_clean_init = CN105_UNKNOWN_BYTE;
+    uint8_t filter_clean_init = 0;
     esp_zb_cluster_add_attr(thermostat_cluster,
                             ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT,
                             ATTR_THERMOSTAT_CUSTOM_FILTER_CLEAN_ID,
@@ -2137,8 +1633,6 @@ static void register_zigbee_clusters(void)
     uint32_t cn105_settings_count_init = 0;
     uint8_t cn105_raw_mode_init = 0xFF;
     uint8_t cn105_pinout_init = s_cn105_pinout;
-    uint8_t cn105_sub_mode_init = CN105_UNKNOWN_BYTE;
-    uint8_t cn105_auto_sub_mode_init = CN105_UNKNOWN_BYTE;
     esp_zb_cluster_add_attr(thermostat_cluster, ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT,
             ATTR_THERMOSTAT_CN105_CONNECTED_ID, ESP_ZB_ZCL_ATTR_TYPE_U8,
             ESP_ZB_ZCL_ATTR_ACCESS_READ_ONLY | ESP_ZB_ZCL_ATTR_ACCESS_REPORTING, &cn105_connected_init);
@@ -2163,61 +1657,6 @@ static void register_zigbee_clusters(void)
     esp_zb_cluster_add_attr(thermostat_cluster, ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT,
             ATTR_THERMOSTAT_CN105_PINOUT_ID, ESP_ZB_ZCL_ATTR_TYPE_8BIT_ENUM,
             ESP_ZB_ZCL_ATTR_ACCESS_READ_WRITE | ESP_ZB_ZCL_ATTR_ACCESS_REPORTING, &cn105_pinout_init);
-    esp_zb_cluster_add_attr(thermostat_cluster, ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT,
-            ATTR_THERMOSTAT_CN105_SUB_MODE_ID, ESP_ZB_ZCL_ATTR_TYPE_U8,
-            ESP_ZB_ZCL_ATTR_ACCESS_READ_ONLY | ESP_ZB_ZCL_ATTR_ACCESS_REPORTING, &cn105_sub_mode_init);
-    esp_zb_cluster_add_attr(thermostat_cluster, ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT,
-            ATTR_THERMOSTAT_CN105_AUTO_SUB_MODE_ID, ESP_ZB_ZCL_ATTR_TYPE_U8,
-            ESP_ZB_ZCL_ATTR_ACCESS_READ_ONLY | ESP_ZB_ZCL_ATTR_ACCESS_REPORTING, &cn105_auto_sub_mode_init);
-
-    uint8_t full_fan_init = CN105_FAN_AUTO;
-    uint8_t vane_init = CN105_UNKNOWN_BYTE;
-    uint8_t wide_vane_init = CN105_UNKNOWN_BYTE;
-    uint8_t stage_init = CN105_UNKNOWN_BYTE;
-    uint16_t input_power_init = UINT16_MAX;
-    uint16_t energy_init = UINT16_MAX;
-    int16_t remote_temp_init = INT16_MIN;
-    uint16_t function_command_init = 0;
-    uint8_t function_status_init = CN105_FUNCTION_IDLE;
-    uint8_t installer_init = 0;
-    uint32_t ota_last_check_age = UINT32_MAX;
-    uint8_t ota_query_status = OTA_QUERY_NEVER_CHECKED;
-    uint8_t ota_check = 0;
-    uint8_t function_table_init[CN105_FUNCTION_BYTES * 2 + 1];
-    function_table_init[0] = CN105_FUNCTION_BYTES * 2;
-    memset(function_table_init + 1, '0', CN105_FUNCTION_BYTES * 2);
-    const uint8_t read_report = ESP_ZB_ZCL_ATTR_ACCESS_READ_ONLY | ESP_ZB_ZCL_ATTR_ACCESS_REPORTING;
-    const uint8_t write_report = ESP_ZB_ZCL_ATTR_ACCESS_READ_WRITE | ESP_ZB_ZCL_ATTR_ACCESS_REPORTING;
-    const struct {
-        uint16_t id;
-        uint8_t type;
-        uint8_t access;
-        void *value;
-    } extra_attributes[] = {
-        {ATTR_THERMOSTAT_CN105_FAN_SPEED_ID, ESP_ZB_ZCL_ATTR_TYPE_8BIT_ENUM, write_report, &full_fan_init},
-        {ATTR_THERMOSTAT_CN105_VANE_ID, ESP_ZB_ZCL_ATTR_TYPE_8BIT_ENUM, write_report, &vane_init},
-        {ATTR_THERMOSTAT_CN105_WIDE_VANE_ID, ESP_ZB_ZCL_ATTR_TYPE_8BIT_ENUM, write_report, &wide_vane_init},
-        {ATTR_THERMOSTAT_CN105_POWER_ID, ESP_ZB_ZCL_ATTR_TYPE_U16, read_report, &input_power_init},
-        {ATTR_THERMOSTAT_CN105_ENERGY_ID, ESP_ZB_ZCL_ATTR_TYPE_U16, read_report, &energy_init},
-        {ATTR_THERMOSTAT_CN105_STAGE_ID, ESP_ZB_ZCL_ATTR_TYPE_U8, read_report, &stage_init},
-        {ATTR_THERMOSTAT_CN105_REMOTE_TEMP_ID, ESP_ZB_ZCL_ATTR_TYPE_S16, write_report, &remote_temp_init},
-        {ATTR_THERMOSTAT_CN105_FUNCTION_COMMAND_ID, ESP_ZB_ZCL_ATTR_TYPE_U16, ESP_ZB_ZCL_ATTR_ACCESS_READ_WRITE, &function_command_init},
-        {ATTR_THERMOSTAT_CN105_FUNCTION_STATUS_ID, ESP_ZB_ZCL_ATTR_TYPE_U8, read_report, &function_status_init},
-        {ATTR_THERMOSTAT_CN105_FUNCTION_TABLE_ID, ESP_ZB_ZCL_ATTR_TYPE_CHAR_STRING, read_report, function_table_init},
-        {ATTR_THERMOSTAT_CN105_INSTALLER_ID, ESP_ZB_ZCL_ATTR_TYPE_U8, read_report, &installer_init},
-        {ATTR_THERMOSTAT_OTA_VERSION_ID, ESP_ZB_ZCL_ATTR_TYPE_CHAR_STRING, ESP_ZB_ZCL_ATTR_ACCESS_READ_ONLY, sw_build_id},
-        {ATTR_THERMOSTAT_OTA_LAST_CHECK_AGE_ID, ESP_ZB_ZCL_ATTR_TYPE_U32, ESP_ZB_ZCL_ATTR_ACCESS_READ_ONLY, &ota_last_check_age},
-        {ATTR_THERMOSTAT_OTA_QUERY_STATUS_ID, ESP_ZB_ZCL_ATTR_TYPE_U8, ESP_ZB_ZCL_ATTR_ACCESS_READ_ONLY, &ota_query_status},
-        {ATTR_THERMOSTAT_OTA_CHECK_ID, ESP_ZB_ZCL_ATTR_TYPE_U8, ESP_ZB_ZCL_ATTR_ACCESS_READ_WRITE, &ota_check},
-    };
-    for (size_t i = 0; i < sizeof(extra_attributes) / sizeof(extra_attributes[0]); i++) {
-        esp_err_t err = esp_zb_cluster_add_attr(thermostat_cluster, ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT,
-                extra_attributes[i].id, extra_attributes[i].type, extra_attributes[i].access, extra_attributes[i].value);
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG, "No se pudo registrar atributo CN105 0x%04X: %s",
-                     extra_attributes[i].id, esp_err_to_name(err));
-        }
-    }
 
     esp_zb_cluster_list_add_thermostat_cluster(cluster_list, thermostat_cluster, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE);
 
@@ -2452,7 +1891,6 @@ void app_main(void)
 
     /* Crear tareas FreeRTOS */
     xTaskCreate(button_led_task, "btn_led_task", 2048, NULL, 2, NULL);
-    xTaskCreate(uart_cn105_task, "uart_cn105_task", 5120, NULL, 5, NULL);
-    /* La validación de la imagen OTA se ejecuta en esta tarea: dejar margen de pila. */
+    xTaskCreate(uart_cn105_task, "uart_cn105_task", 8192, NULL, 5, NULL);
     xTaskCreate(zigbee_task,     "zigbee_task",     6144, NULL, 4, NULL);
 }

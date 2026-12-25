@@ -12,10 +12,8 @@ En [`esphome/`](esphome/README.md) hay una configuración alternativa **ESPHome 
 
 ## Funciones
 
-- Modo (`off`, `auto`, `cool`, `heat`, `dry`, `fan_only`), consigna (16–31 °C, pasos de 0,5 °C en equipos compatibles y de 1 °C en equipos antiguos) y velocidad de ventilador (`auto`, `low`, `medium`, `high`).
-- Temperatura ambiente y exterior, estado de funcionamiento, frecuencia del compresor, código de error, posible aviso de filtro y horas de funcionamiento.
-- Velocidades CN105 completas, posición de lamas, sensor de temperatura externo, potencia y energía acumulada en equipos compatibles.
-- Lectura y escritura de funciones internas mediante el modo instalador, bajo petición.
+- Modo (`off`, `auto`, `cool`, `heat`, `dry`, `fan_only`), consigna (16–31 °C, pasos de 0,5 °C) y velocidad de ventilador (`auto`, `low`, `medium`, `high`).
+- Temperatura ambiente y exterior, estado de funcionamiento, frecuencia del compresor, código de error, aviso de filtro y horas de funcionamiento.
 - Sincronización bidireccional: los cambios hechos con el mando físico se detectan por sondeo y se reportan al instante mediante reportes de atributos ZCL.
 - Diagnóstico del enlace CN105 (conectado, paquetes/bytes recibidos, errores de checksum…) para depurar el cableado.
 - Actualización de firmware OTA por Zigbee desde Zigbee2MQTT.
@@ -93,39 +91,15 @@ GitHub Actions compila cada push a `main`; los binarios y la imagen OTA Zigbee q
 | `compressor_frequency` | Frecuencia del compresor (Hz) |
 | `operating` | Compresor en marcha (thermo-on) |
 | `error_code` / `error_status` | Código de diagnóstico Mitsubishi (`OK` si es 0) |
-| `filter_clean` | Posible aviso de filtro según el bit 0 del submodo `0x09`; depende del modelo y es desconocido hasta recibir una respuesta válida |
+| `filter_clean` | Limpieza de filtro necesaria |
 | `runtime_hours` | Horas acumuladas de la unidad interior |
 | `cn105_*` | Diagnóstico del enlace: conectado, paquetes/bytes RX, cabeceras, errores de checksum, lecturas de ajustes, modo en bruto |
-| `cn105_sub_mode` / `cn105_auto_sub_mode` | Bytes de submodo y dirección AUTO de `0x09`, si la máquina los admite |
-| `cn105_sub_mode_name` / `cn105_auto_sub_mode_name` | Interpretación de esos bytes según el perfil de referencia |
-| `cn105_stage` | Estado de etapa de funcionamiento indicado por `0x09` |
-| `cn105_fan_speed` | Velocidad CN105 completa: automática, silenciosa y velocidades 1–4 |
-| `vane_vertical` / `vane_horizontal` | Posición de lamas, si el equipo tiene dichas lamas |
-| `power` / `energy` | Potencia (W) y energía acumulada (kWh) reportadas por la máquina |
-| `remote_temperature` | Sensor de temperatura ambiente externo (9–40 °C); 0 vuelve al sensor interno |
-| `cn105_function_command` | Orden de lectura `read` o escritura `código=valor` |
-| `cn105_functions` | Tabla de códigos de función y valores leídos |
-| `cn105_function_status` / `cn105_installer_ack` | Resultado de la operación y confirmación de la última conexión de instalador |
 | `cn105_uart_pins` | `tx16_rx17` (por defecto) o `tx17_rx16`. Se aplica al instante sin reiniciar; el firmware vuelve a `tx16_rx17` en cada arranque |
-| `ota_check` / `trigger_ota` | Pulsa `check` o escribe un valor para solicitar una consulta OTA (desde 0.0.1.11) |
-| `firmware_version` | Versión del firmware instalado |
-| `ota_last_check_age` / `ota_query_status` | Segundos desde la última respuesta OTA y resultado de la consulta |
+| `trigger_ota` | Escribe cualquier valor para que el dispositivo busque una actualización OTA en ese momento |
 
 El dispositivo también expone un clúster On/Off que solo controla el LED azul de prueba, y admite **Identify** (el LED parpadea rápido).
 
-El firmware detecta la codificación de consigna a partir de las respuestas de ajustes. En AUTO utiliza la dirección de climatización recibida cuando la reconoce y, en los demás casos, la estima mediante las temperaturas. La interpretación del bit de filtro y de la dirección AUTO de `0x09` [depende del modelo](https://github.com/MitsubishiCN105ESPHome/MitsubishiCN105ESPHome/issues/768) y queda pendiente de comprobar con el mando cableado de la PEAD-SM35JA.
-
-### Temperatura externa y funciones internas
-
-Envía el valor de un sensor de Home Assistant a `remote_temperature` cada vez que se actualice. El firmware reenvía la última temperatura cada 20 segundos y restaura el sensor interno si pasan 30 minutos sin una actualización. Escribe 0 para volver al sensor interno inmediatamente.
-
-Las funciones internas se manejan desde `cn105_function_command`. Apaga el equipo con el control de climatización antes de usarlas, ya que las lecturas `0x20` y `0x22` pueden detener algunos modelos. Escribe `read` para consultar la tabla. Para cambiar un ajuste, indica el código de función (101–128) y el valor (1–3) de acuerdo con el manual de instalación de tu modelo, en formato `código=valor` (por ejemplo `125=2`). El firmware intenta el handshake de instalador `0x5B`, lee la tabla antes de escribir, modifica únicamente el código solicitado, verifica la tabla posteriormente y vuelve a la conexión estándar. Consulta `cn105_function_status` para confirmar el resultado. La compatibilidad de estas operaciones con la PEAD-SM35JA requiere una prueba física.
-
-Algunos modelos devuelven cero en los campos de potencia y energía aunque estén en funcionamiento. Las entidades muestran los datos recibidos, utilizando W y décimas de kWh según el perfil estándar.
-
 ## 4. Actualizaciones OTA por Zigbee
-
-A partir de 0.0.1.11, el cliente OTA consulta al coordinador aproximadamente un minuto después de conectarse y después cada 15 minutos. El botón `ota_check` solicita una consulta adicional (el SDK puede tardar hasta un minuto en enviarla). Usa `ota_query_status` y `ota_last_check_age` para comprobar si el coordinador responde. Una actualización programada en Zigbee2MQTT puede iniciarse en la siguiente consulta, aunque el intervalo de búsqueda automática del servidor sea de 24 horas.
 
 1. Incrementa `OTA_FILE_VERSION` en [`main/main.c`](main/main.c) (y `PROJECT_VER` en [`CMakeLists.txt`](CMakeLists.txt)). El dispositivo solo acepta imágenes con versión superior.
 2. Compila: `idf.py build`.
@@ -143,7 +117,7 @@ A partir de 0.0.1.11, el cliente OTA consulta al coordinador aproximadamente un 
 5. Reinicia Zigbee2MQTT y usa **Buscar actualización** → **Actualizar** en la página OTA (o escribe en `trigger_ota`).
 
 > [!NOTE]
-> El código de fabricante OTA es `0x131B`, el identificador Zigbee de Espressif (fabricante del chip). Es un dispositivo DIY; si necesitas otro, cambia `OTA_MANUFACTURER_CODE` en `main/main.c`.
+> El código de fabricante OTA es `0x131B`, el identificador Zigbee de Espressif (fabricante del chip). Es un dispositivo DIY; si necesitas otro, cambia `OTA_MANUFACTURER_CODE` en `main/main.c` y en `mitsubishi_c6.js`.
 
 ## 5. Botón y LED
 
@@ -165,7 +139,7 @@ A partir de 0.0.1.11, el cliente OTA consulta al coordinador aproximadamente un 
 
 ## 6. Funcionamiento
 
-- La UART del CN105 trabaja a 2400 baudios, 8E1. Tras el handshake de conexión, el firmware sondea periódicamente los ajustes (`0x42 0x02`), la temperatura ambiente (`0x42 0x03`), los errores (`0x42 0x04`), el estado de funcionamiento (`0x42 0x06`) y el submodo (`0x42 0x09`).
+- La UART del CN105 trabaja a 2400 baudios, 8E1. Tras el handshake de conexión, el firmware sondea periódicamente los ajustes (`0x42 0x02`), la temperatura ambiente (`0x42 0x03`), los errores (`0x42 0x04`) y el estado de funcionamiento (`0x42 0x06`).
 - Las órdenes que llegan por Zigbee (modo, consigna, ventilador) se convierten en un paquete *set* (`0x41 0x01 0x30 0x10 …`) y se envían a la máquina.
 - Los cambios detectados en el sondeo (por ejemplo, desde el mando cableado) actualizan los atributos ZCL y se reportan al momento con `esp_zb_zcl_report_attr_cmd_req`.
 
