@@ -47,6 +47,42 @@ const fanModeLookup = {
     'auto': 5,
 };
 
+// La pila Zigbee exige frío >= calor + 1 °C: al escribir ambas consignas iguales
+// rechaza una, que conserva el valor antiguo. Vale la que cambia, no la guardada.
+const setpointSeen = new Map();
+const setpointPending = new Map();
+const SETPOINT_SETTLE_MS = 8000;
+
+function resolveSetpoint(data, device, state) {
+    const id = device && device.ieeeAddr;
+    const seen = setpointSeen.get(id) || {};
+    const values = {};
+    let changed;
+    for (const attr of ['occupiedCoolingSetpoint', 'occupiedHeatingSetpoint']) {
+        const raw = data[attr];
+        if (typeof raw !== 'number' || !Number.isFinite(raw) || raw === -32768 || raw === 0x8000) continue;
+        const value = Number((raw / 100).toFixed(1));
+        if (seen[attr] !== undefined && seen[attr] !== value) changed = value;
+        values[attr] = value;
+    }
+    if (Object.keys(values).length === 0) return undefined;
+    const now = {...seen, ...values};
+    setpointSeen.set(id, now);
+
+    // Tras una orden, ignorar valores antiguos mientras la máquina la confirma.
+    const pending = setpointPending.get(id);
+    if (pending && Date.now() < pending.until) {
+        return Object.values(values).includes(pending.value) ? pending.value : undefined;
+    }
+    if (changed !== undefined) return changed;
+    const cool = now.occupiedCoolingSetpoint;
+    const heat = now.occupiedHeatingSetpoint;
+    if (cool === heat) return cool;
+    // Consignas distintas sin cambios: no se sabe cuál es la buena; conservar el estado.
+    if (state && typeof state.occupied_heating_setpoint === 'number') return undefined;
+    return state && state.system_mode === 'heat' ? (heat ?? cool) : (cool ?? heat);
+}
+
 const fzLocal = {
     mitsubishi_thermostat: {
         cluster: 'hvacThermostat',
@@ -64,30 +100,15 @@ const fzLocal = {
             if (data.outdoorTemperature !== undefined && data.outdoorTemperature !== 0x7FFF) {
                 result.outdoor_temperature = (data.outdoorTemperature / 100.0).toFixed(1) * 1.0;
             }
-            if (data.occupiedCoolingSetpoint !== undefined && data.occupiedCoolingSetpoint !== -32768 && data.occupiedCoolingSetpoint !== 0x8000) {
-                result.occupied_cooling_setpoint = (data.occupiedCoolingSetpoint / 100.0).toFixed(1) * 1.0;
-            }
-            if (data.occupiedHeatingSetpoint !== undefined && data.occupiedHeatingSetpoint !== -32768 && data.occupiedHeatingSetpoint !== 0x8000) {
-                result.occupied_heating_setpoint = (data.occupiedHeatingSetpoint / 100.0).toFixed(1) * 1.0;
-            }
             if (data.systemMode !== undefined) {
                 result.system_mode = systemModeMap[data.systemMode] || 'auto';
             }
 
-            const currentMode = result.system_mode || (meta.state && meta.state.system_mode) || 'auto';
-
-            if (currentMode === 'heat') {
-                if (result.occupied_heating_setpoint !== undefined) {
-                    result.temperature = result.occupied_heating_setpoint;
-                }
-            } else {
-                if (result.occupied_cooling_setpoint !== undefined) {
-                    result.temperature = result.occupied_cooling_setpoint;
-                    result.occupied_heating_setpoint = result.occupied_cooling_setpoint;
-                } else if (result.occupied_heating_setpoint !== undefined) {
-                    result.temperature = result.occupied_heating_setpoint;
-                    result.occupied_cooling_setpoint = result.occupied_heating_setpoint;
-                }
+            const setpoint = resolveSetpoint(data, msg.device, meta.state);
+            if (setpoint !== undefined) {
+                result.temperature = setpoint;
+                result.occupied_heating_setpoint = setpoint;
+                result.occupied_cooling_setpoint = setpoint;
             }
 
             if (result.system_mode === 'off') {
@@ -165,13 +186,27 @@ const tzLocal = {
         key: ['occupied_heating_setpoint', 'occupied_cooling_setpoint', 'temperature'],
         convertSet: async (entity, key, value, meta) => {
             const temp = Math.round(Number(value) * 100);
-            const mode = (meta.state && meta.state.system_mode) ? meta.state.system_mode.toLowerCase() : 'cool';
-
-            if (mode === 'heat') {
-                await entity.write('hvacThermostat', { occupiedHeatingSetpoint: temp });
-            } else {
-                await entity.write('hvacThermostat', { occupiedCoolingSetpoint: temp });
+            // Primero calor y luego frío: al bajar, frío no puede quedar por debajo de calor.
+            const attrs = ['occupiedHeatingSetpoint', 'occupiedCoolingSetpoint'];
+            const id = meta.device && meta.device.ieeeAddr;
+            const previousPending = setpointPending.get(id);
+            setpointPending.set(id, {value: Number(value), until: Date.now() + SETPOINT_SETTLE_MS});
+            let written = false;
+            let lastError;
+            for (const attr of attrs) {
+                try {
+                    await entity.write('hvacThermostat', { [attr]: temp });
+                    written = true;
+                } catch (err) {
+                    lastError = err;
+                }
             }
+            if (!written) {
+                if (previousPending) setpointPending.set(id, previousPending);
+                else setpointPending.delete(id);
+                throw lastError;
+            }
+            setpointPending.set(id, {value: Number(value), until: Date.now() + SETPOINT_SETTLE_MS});
 
             return {
                 state: {

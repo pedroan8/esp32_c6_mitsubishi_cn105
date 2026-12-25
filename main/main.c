@@ -65,7 +65,7 @@
  * OTA_FILE_VERSION para cada firmware que se distribuya por Zigbee. */
 #define OTA_MANUFACTURER_CODE  0x131B
 #define OTA_IMAGE_TYPE         0x0001
-#define OTA_FILE_VERSION       0x0001000EUL
+#define OTA_FILE_VERSION       0x0001000FUL
 #define OTA_SERVER_ADDRESS     0x0000
 #define OTA_SERVER_ENDPOINT    1
 #define OTA_QUERY_INTERVAL_MIN 15U
@@ -936,6 +936,13 @@ static void update_all_zcl_attributes_from_ac(bool force_report)
                                  ESP_ZB_ZCL_ATTR_THERMOSTAT_OCCUPIED_HEATING_SETPOINT_ID,
                                  &zcl_setpoint, false);
 
+    /* Al bajar, la de frío solo se acepta después de bajar la de calor. */
+    esp_zb_zcl_set_attribute_val(HA_THERMOSTAT_ENDPOINT,
+                                 ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT,
+                                 ESP_ZB_ZCL_CLUSTER_SERVER_ROLE,
+                                 ESP_ZB_ZCL_ATTR_THERMOSTAT_OCCUPIED_COOLING_SETPOINT_ID,
+                                 &zcl_setpoint, false);
+
     esp_zb_zcl_set_attribute_val(HA_THERMOSTAT_ENDPOINT,
                                  ESP_ZB_ZCL_CLUSTER_ID_THERMOSTAT,
                                  ESP_ZB_ZCL_CLUSTER_SERVER_ROLE,
@@ -1568,6 +1575,12 @@ static void register_zigbee_clusters(void)
         .system_mode = ZCL_THERMOSTAT_MODE_OFF,
     };
     esp_zb_attribute_list_t *thermostat_cluster = esp_zb_thermostat_cluster_create(&thermostat_cfg);
+
+    /* El puente usa una sola consigna para frío y calor. Sin este atributo la pila
+     * aplica una separación mínima de 1 °C y rechaza una de las dos. */
+    int8_t setpoint_dead_band = 0;
+    ESP_ERROR_CHECK(esp_zb_thermostat_cluster_add_attr(thermostat_cluster,
+            ESP_ZB_ZCL_ATTR_THERMOSTAT_MIN_SETPOINT_DEAD_BAND_ID, &setpoint_dead_band));
 
     int16_t outdoor_temp_init = 0x7FFF;
     esp_zb_cluster_add_attr(thermostat_cluster,
